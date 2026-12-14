@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Тег релиза (например, v3.1.0)'
+        description: 'Тег релиза (например, v3.1.1)'
         required: false
         default: ''
 
@@ -69,8 +69,8 @@ jobs:
                   applicationId = "com.example.iptvplayer"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 7
-                  versionName = "3.1"
+                  versionCode = 8
+                  versionName = "3.1.1"
               }
               buildTypes {
                   release {
@@ -110,7 +110,6 @@ jobs:
           -keep class org.json.** { *; }
           EOF
 
-          # Векторная иконка приложения (экран + кнопка воспроизведения)
           cat << 'EOF' > app/src/main/res/drawable/ic_launcher_foreground.xml
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp"
@@ -336,7 +335,6 @@ jobs:
           import kotlinx.coroutines.withContext
           import org.xmlpull.v1.XmlPullParser
           import java.text.SimpleDateFormat
-          import java.util.Date
           import java.util.Locale
 
           data class EpgProgramme(
@@ -605,7 +603,7 @@ jobs:
           }
 
           @OptIn(UnstableApi::class)
-          private fun extractTrackOptions(tracks: Tracks, @C.TrackType trackType: Int): List<TrackOption> {
+          private fun extractTrackOptions(tracks: Tracks, trackType: Int): List<TrackOption> {
               val defaultLabel = when (trackType) {
                   C.TRACK_TYPE_VIDEO -> "Авто (адаптивно)"
                   C.TRACK_TYPE_AUDIO -> "Авто"
@@ -673,7 +671,6 @@ jobs:
               }
               var lastPlayedUrl by remember { mutableStateOf(prefs.getString("last_played_url", "") ?: "") }
 
-              // Родительский контроль
               var parentalPin by remember { mutableStateOf(prefs.getString("parental_pin", "") ?: "") }
               var lockedUrls by remember {
                   mutableStateOf((prefs.getStringSet("locked_urls", emptySet()) ?: emptySet()).toSet())
@@ -684,20 +681,15 @@ jobs:
               var pendingLockToggleChannel by remember { mutableStateOf<Channel?>(null) }
               var showParentalDialog by remember { mutableStateOf(false) }
 
-              // Проверка доступности потоков
               var healthMap by remember { mutableStateOf>(emptyMap()) }
               var isCheckingStreams by remember { mutableStateOf(false) }
               var onlyAliveStreams by remember { mutableStateOf(false) }
               var checkJob by remember { mutableStateOf<Job?>(null) }
 
-              // Таймер сна
               var sleepRemainingSeconds by remember { mutableIntStateOf(0) }
               var showSleepDialog by remember { mutableStateOf(false) }
-
-              // Резервная копия JSON
               var showBackupDialog by remember { mutableStateOf(false) }
 
-              // Реконнект
               var reconnectAttempt by remember { mutableIntStateOf(0) }
               var reconnectTrigger by remember { mutableIntStateOf(0) }
 
@@ -903,7 +895,7 @@ jobs:
                   }
               }
 
-              fun applyTrackSelection(@C.TrackType trackType: Int, option: TrackOption) {
+              fun applyTrackSelection(trackType: Int, option: TrackOption) {
                   val builder = exoPlayer.trackSelectionParameters.buildUpon().clearOverridesOfType(trackType)
                   if (trackType == C.TRACK_TYPE_TEXT) {
                       if (option.isDefaultOrOff || option.mediaTrackGroup == null || option.trackIndex < 0) {
