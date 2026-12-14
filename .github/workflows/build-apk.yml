@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Тег релиза (например, v3.1.1)'
+        description: 'Тег релиза (например, v3.1.2)'
         required: false
         default: ''
 
@@ -69,8 +69,8 @@ jobs:
                   applicationId = "com.example.iptvplayer"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 8
-                  versionName = "3.1.1"
+                  versionCode = 9
+                  versionName = "3.1.2"
               }
               buildTypes {
                   release {
