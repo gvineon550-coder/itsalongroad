@@ -128,11 +128,18 @@ object EpgRepository {
         return programsByChannelId[resolvedId].orEmpty()
     }
 
+    fun hasCatchup(channel: Channel): Boolean {
+        val source = readStringProp(channel, "catchupSource")
+        val type = readStringProp(channel, "catchupType")
+        val days = readIntProp(channel, "catchupDays")
+        return source.isNotBlank() || type.isNotBlank() || days > 0
+    }
+
     fun buildCatchupUrl(
         channel: Channel,
         program: EpgProgram
     ): String? {
-        val template = channel.catchupSource.trim()
+        val template = readStringProp(channel, "catchupSource").trim()
         val baseUrl = channel.url.trim()
         val nowSec = System.currentTimeMillis() / 1000L
         val startSec = program.startMillis / 1000L
@@ -168,27 +175,52 @@ object EpgRepository {
         }
 
         if (template.isNotEmpty()) {
-            val resolved = if (template.startsWith("http://", true) || template.startsWith("https://", true)) {
+            return if (template.startsWith("http://", true) || template.startsWith("https://", true)) {
                 applyPlaceholders(template)
             } else {
                 val sep = if (baseUrl.contains('?')) '&' else '?'
                 "$baseUrl$sep${applyPlaceholders(template.removePrefix("?").removePrefix("&"))}"
             }
-            return resolved
         }
 
-        val mode = channel.catchupType.lowercase(Locale.ROOT)
-        if (mode.isBlank() && channel.catchupDays <= 0) return null
+        val mode = readStringProp(channel, "catchupType").lowercase(Locale.ROOT)
+        val days = readIntProp(channel, "catchupDays")
+        if (mode.isBlank() && days <= 0) return null
 
         val sep = if (baseUrl.contains('?')) '&' else '?'
         val encodedTitle = URLEncoder.encode(program.title, StandardCharsets.UTF_8.name())
         return when {
             mode.contains("flussonic") || mode.contains("archive") ->
                 "$baseUrl${sep}utc=$startSec&lutc=$nowSec&title=$encodedTitle"
-            mode.contains("append") || channel.catchupDays > 0 ->
+            mode.contains("append") || days > 0 ->
                 "$baseUrl${sep}start=$startSec&end=$stopSec"
             else -> null
         }
+    }
+
+    private fun readStringProp(target: Any, name: String): String {
+        return runCatching {
+            val getterName = "get" + name.replaceFirstChar { it.uppercase(Locale.ROOT) }
+            val method = target.javaClass.methods.firstOrNull {
+                it.name == getterName && it.parameterCount == 0
+            }
+            method?.invoke(target)?.toString().orEmpty()
+        }.getOrDefault("")
+    }
+
+    private fun readIntProp(target: Any, name: String): Int {
+        return runCatching {
+            val getterName = "get" + name.replaceFirstChar { it.uppercase(Locale.ROOT) }
+            val method = target.javaClass.methods.firstOrNull {
+                it.name == getterName && it.parameterCount == 0
+            }
+            when (val value = method?.invoke(target)) {
+                is Int -> value
+                is Number -> value.toInt()
+                is String -> value.toIntOrNull() ?: 0
+                else -> 0
+            }
+        }.getOrDefault(0)
     }
 
     private fun resolveChannelId(channel: Channel): String? {
