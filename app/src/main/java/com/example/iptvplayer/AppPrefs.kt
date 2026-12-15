@@ -28,17 +28,17 @@ class AppPrefs(context: Context) {
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
-                    val url = obj.optString("url").trim()
-                    if (url.isNotEmpty()) {
-                        val title = obj.optString("title").trim().ifBlank { deriveTitle(url) }
-                        add(SavedPlaylist(id = id, title = title, url = url))
-                    }
+            val result = ArrayList<SavedPlaylist>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+                val url = obj.optString("url").trim()
+                if (url.isNotEmpty()) {
+                    val title = obj.optString("title").trim().ifBlank { deriveTitle(url) }
+                    result.add(SavedPlaylist(id = id, title = title, url = url))
                 }
             }
+            result
         }.getOrDefault(emptyList())
     }
 
@@ -126,27 +126,35 @@ class AppPrefs(context: Context) {
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val u = arr.optString(i).trim()
-                    if (u.isNotEmpty() && none { it.equals(u, ignoreCase = true) }) {
-                        add(u)
-                    }
+            val unique = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i).trim()
+                if (u.isNotEmpty() && unique.none { it.equals(u, ignoreCase = true) }) {
+                    unique.add(u)
                 }
             }
+            unique.toList()
         }.getOrDefault(emptyList())
     }
 
     fun mergeAutoEpgUrls(discovered: List<String>): List<String> {
-        val merged = linkedSetOf<String>()
-        merged.addAll(getAutoEpgUrls())
+        val merged = LinkedHashSet<String>()
+        for (existing in getAutoEpgUrls()) {
+            if (merged.none { it.equals(existing, ignoreCase = true) }) {
+                merged.add(existing)
+            }
+        }
         for (raw in discovered) {
             val clean = raw.trim()
-            if (clean.isNotEmpty()) merged.add(clean)
+            if (clean.isNotEmpty() && merged.none { it.equals(clean, ignoreCase = true) }) {
+                merged.add(clean)
+            }
         }
         val result = merged.toList()
         val arr = JSONArray()
-        result.forEach { arr.put(it) }
+        for (item in result) {
+            arr.put(item)
+        }
         prefs.edit().putString(KEY_AUTO_EPG_URLS, arr.toString()).apply()
         return result
     }
