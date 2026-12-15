@@ -126,6 +126,8 @@ fun IptvPlayerScreen() {
     var customEpgUrl by remember { mutableStateOf(prefs.getCustomEpgUrl()) }
     var autoEpgUrls by remember { mutableStateOf(prefs.getAutoEpgUrls()) }
     var effectiveEpgUrls by remember { mutableStateOf(prefs.getEffectiveEpgUrls()) }
+    var epgVersion by remember { mutableIntStateOf(0) }
+    var epgStatus by remember { mutableStateOf<String?>(null) }
 
     var showPlaylistBar by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
@@ -154,11 +156,33 @@ fun IptvPlayerScreen() {
         }
     }
 
-    fun refreshEpgSources(discoveredUrls: List<String> = emptyList()) {
+    fun syncEpg(discoveredUrls: List<String> = emptyList(), force: Boolean = false) {
         if (discoveredUrls.isNotEmpty()) {
             autoEpgUrls = prefs.mergeAutoEpgUrls(discoveredUrls)
         }
-        effectiveEpgUrls = prefs.getEffectiveEpgUrls()
+        customEpgUrl = prefs.getCustomEpgUrl()
+        val sources = prefs.getEffectiveEpgUrls()
+        effectiveEpgUrls = sources
+
+        if (sources.isEmpty()) {
+            epgStatus = "EPG: не задан"
+            epgVersion += 1
+            return
+        }
+
+        scope.launch {
+            epgStatus = "EPG: загрузка..."
+            EpgRepository.loadEpgSources(sources, forceReload = force).fold(
+                onSuccess = { count ->
+                    epgStatus = if (count > 0) "EPG: $count передач" else "EPG: пусто"
+                    epgVersion += 1
+                },
+                onFailure = {
+                    epgStatus = "EPG: ошибка загрузки"
+                    epgVersion += 1
+                }
+            )
+        }
     }
 
     fun applyFullscreenMode(fullscreen: Boolean) {
@@ -314,7 +338,7 @@ fun IptvPlayerScreen() {
                         addAll(parsed.epgUrls)
                         list.mapNotNull { it.epgUrl.takeIf(String::isNotBlank) }.forEach { add(it) }
                     }
-                    refreshEpgSources(discovered)
+                    syncEpg(discoveredUrls = discovered, force = false)
 
                     val lastUrl = prefs.getLastChannelUrl()
                     val targetChannel = list.firstOrNull { it.url == lastUrl } ?: list.firstOrNull()
@@ -331,8 +355,12 @@ fun IptvPlayerScreen() {
     }
 
     LaunchedEffect(Unit) {
-        refreshEpgSources()
+        syncEpg(force = false)
         loadPlaylist(playlistUrl, saveAsPlaylist = false)
+    }
+
+    val activeEpgNow = remember(currentChannel, epgVersion) {
+        currentChannel?.let { EpgRepository.getNowProgram(it) }
     }
 
     val listState = rememberLazyListState()
@@ -439,33 +467,75 @@ fun IptvPlayerScreen() {
             }
         }
 
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E293B))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                text = currentChannel?.name ?: "Нет активного канала",
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            OutlinedButton(
-                onClick = { showPlaylistBar = !showPlaylistBar },
-                border = BorderStroke(
-                    1.dp,
-                    if (playlistBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
-                ),
-                modifier = Modifier
-                    .onFocusChanged { playlistBtnFocused = it.isFocused }
-                    .focusable()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(if (showPlaylistBar) "Скрыть URL" else "Плейлист")
+                Text(
+                    text = currentChannel?.name ?: "Нет активного канала",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { showPlaylistBar = !showPlaylistBar },
+                    border = BorderStroke(
+                        1.dp,
+                        if (playlistBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
+                    ),
+                    modifier = Modifier
+                        .onFocusChanged { playlistBtnFocused = it.isFocused }
+                        .focusable()
+                ) {
+                    Text(if (showPlaylistBar) "Скрыть URL" else "Плейлист")
+                }
+            }
+
+            if (activeEpgNow != null) {
+                val label = if (activeEpgNow.currentTitle != null) {
+                    "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                } else {
+                    "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF38BDF8),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (activeEpgNow.currentTitle != null) {
+                    LinearProgressIndicator(
+                        progress = { activeEpgNow.progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = Color(0xFF38BDF8),
+                        trackColor = Color(0xFF334155)
+                    )
+                }
+                activeEpgNow.nextTitle?.let { next ->
+                    if (activeEpgNow.currentTitle != null) {
+                        Text(
+                            text = "Далее: $next",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF94A3B8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -529,7 +599,7 @@ fun IptvPlayerScreen() {
                 }
 
                 Text(
-                    text = if (customEpgUrl.isNotBlank()) {
+                    text = epgStatus ?: if (customEpgUrl.isNotBlank()) {
                         "EPG (свой): $customEpgUrl"
                     } else if (effectiveEpgUrls.isNotEmpty()) {
                         "EPG (авто): ${effectiveEpgUrls.first()}"
@@ -595,6 +665,9 @@ fun IptvPlayerScreen() {
                 itemsIndexed(filteredChannels, key = { idx, ch -> "${ch.url}#$idx" }) { index, channel ->
                     val selected = channel == currentChannel
                     val focused = index == focusedIndex
+                    val itemEpg = remember(channel, epgVersion) {
+                        EpgRepository.getNowProgram(channel)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -625,10 +698,17 @@ fun IptvPlayerScreen() {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val subLine = if (itemEpg?.currentTitle != null) {
+                            "${channel.group} • ${itemEpg.timeRange} ${itemEpg.currentTitle}"
+                        } else if (itemEpg?.nextTitle != null) {
+                            "${channel.group} • ${itemEpg.timeRange}: ${itemEpg.nextTitle}"
+                        } else {
+                            channel.group
+                        }
                         Text(
-                            text = channel.group,
+                            text = subLine,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF94A3B8),
+                            color = if (itemEpg?.currentTitle != null) Color(0xFF93C5FD) else Color(0xFF94A3B8),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
