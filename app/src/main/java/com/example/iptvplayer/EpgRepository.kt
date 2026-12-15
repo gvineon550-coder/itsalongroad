@@ -131,16 +131,16 @@ object EpgRepository {
         val targetName = normalizeName(channel.name)
         if (targetName.isEmpty()) return null
 
-        channelNameById.entries.firstOrNull { (_, xmlName) ->
+        channelNameById.entries.firstOrNull { (chId, xmlName) ->
             val normXml = normalizeName(xmlName)
-            normXml == targetName && programsByChannelId.containsKey(it.key)
+            normXml == targetName && programsByChannelId.containsKey(chId)
         }?.let { return it.key }
 
-        channelNameById.entries.firstOrNull { (_, xmlName) ->
+        channelNameById.entries.firstOrNull { (chId, xmlName) ->
             val normXml = normalizeName(xmlName)
             normXml.isNotEmpty() &&
                 (normXml.contains(targetName) || targetName.contains(normXml)) &&
-                programsByChannelId.containsKey(it.key)
+                programsByChannelId.containsKey(chId)
         }?.let { return it.key }
 
         return null
