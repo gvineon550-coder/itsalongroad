@@ -10,9 +10,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -659,23 +656,19 @@ fun IptvPlayerScreen() {
                 modifier = Modifier.fillMaxSize()
             )
 
-            AnimatedVisibility(
-                visible = showOverlayEpg && currentChannel != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(16.dp)
-                    .fillMaxWidth(0.75f)
-            ) {
+            if (showOverlayEpg && currentChannel != null) {
                 Surface(
                     color = Color(0xE60F172A),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, Color(0xFF334155)),
-                    modifier = Modifier.clickable {
-                        bumpPlayerUi(true)
-                        currentChannel?.let { scheduleChannel = it }
-                    }
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(16.dp)
+                        .fillMaxWidth(0.75f)
+                        .clickable {
+                            bumpPlayerUi(true)
+                            currentChannel?.let { scheduleChannel = it }
+                        }
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -735,15 +728,13 @@ fun IptvPlayerScreen() {
                 }
             }
 
-            AnimatedVisibility(
-                visible = showPlayerControls,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(12.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (showPlayerControls) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                ) {
                     Surface(
                         color = Color(0xCC0F172A),
                         shape = RoundedCornerShape(8.dp),
@@ -843,23 +834,19 @@ fun IptvPlayerScreen() {
                 Text("Выберите канал или откройте Настройки", color = Color(0xFF94A3B8))
             }
 
-            AnimatedVisibility(
-                visible = showOverlayEpg && currentChannel != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .fillMaxWidth(0.78f)
-            ) {
+            if (showOverlayEpg && currentChannel != null) {
                 Surface(
                     color = Color(0xE60F172A),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, Color(0xFF334155)),
-                    modifier = Modifier.clickable {
-                        bumpPlayerUi(true)
-                        scheduleChannel = currentChannel
-                    }
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .fillMaxWidth(0.78f)
+                        .clickable {
+                            bumpPlayerUi(true)
+                            scheduleChannel = currentChannel
+                        }
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -909,15 +896,13 @@ fun IptvPlayerScreen() {
                 }
             }
 
-            AnimatedVisibility(
-                visible = showPlayerControls,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (showPlayerControls) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                ) {
                     Surface(
                         color = Color(0xCC0F172A),
                         shape = RoundedCornerShape(8.dp),
