@@ -205,16 +205,24 @@ fun IptvPlayerScreen() {
         }
     }
 
-    fun syncEpg(discoveredUrls: List<String> = emptyList(), force: Boolean = false) {
-        if (discoveredUrls.isNotEmpty()) {
+    fun syncEpg(
+        discoveredUrls: List<String> = emptyList(),
+        force: Boolean = false,
+        allowAutoForPlaylist: Boolean = prefs.isActivePlaylistEpgEnabled()
+    ) {
+        if (discoveredUrls.isNotEmpty() && allowAutoForPlaylist) {
             autoEpgUrls = prefs.mergeAutoEpgUrls(discoveredUrls.take(3))
         }
         customEpgUrl = prefs.getCustomEpgUrl()
-        val sources = prefs.getEffectiveEpgUrls().take(3)
+        val sources = prefs.getEffectiveEpgUrls(allowAutoForPlaylist = allowAutoForPlaylist).take(3)
         effectiveEpgUrls = sources
 
         if (sources.isEmpty()) {
-            epgStatus = "EPG: не задан"
+            epgStatus = if (!allowAutoForPlaylist && customEpgUrl.isBlank()) {
+                "EPG: отключён для плейлиста"
+            } else {
+                "EPG: не задан"
+            }
             epgVersion += 1
             return
         }
@@ -389,7 +397,12 @@ fun IptvPlayerScreen() {
         onDispose { exoPlayer.release() }
     }
 
-    fun loadPlaylist(url: String, saveAsPlaylist: Boolean = false, title: String = "") {
+    fun loadPlaylist(
+        url: String,
+        saveAsPlaylist: Boolean = false,
+        title: String = "",
+        epgEnabled: Boolean? = null
+    ) {
         val clean = url.trim()
         if (clean.isEmpty()) return
         scope.launch {
@@ -397,9 +410,14 @@ fun IptvPlayerScreen() {
             errorText = null
             prefs.setActivePlaylistUrl(clean)
             if (saveAsPlaylist) {
-                savedPlaylists = prefs.addOrSelectPlaylist(clean, title)
+                savedPlaylists = prefs.addOrSelectPlaylist(
+                    url = clean,
+                    title = title,
+                    epgEnabled = epgEnabled ?: true
+                )
                 activePlaylistId = prefs.getActivePlaylistId()
             }
+            val allowAutoEpg = epgEnabled ?: prefs.isActivePlaylistEpgEnabled()
             M3uParser.loadParsedFromUrl(clean).fold(
                 onSuccess = { parsed ->
                     val list = parsed.channels
@@ -412,10 +430,12 @@ fun IptvPlayerScreen() {
                         startMedia(targetChannel)
                     }
 
-                    val discovered = parsed.epgUrls.take(3)
-                    if (discovered.isNotEmpty()) {
-                        syncEpg(discoveredUrls = discovered, force = false)
-                    }
+                    val discovered = if (allowAutoEpg) parsed.epgUrls.take(3) else emptyList()
+                    syncEpg(
+                        discoveredUrls = discovered,
+                        force = false,
+                        allowAutoForPlaylist = allowAutoEpg
+                    )
                 },
                 onFailure = { err ->
                     errorText = "Ошибка плейлиста: ${err.localizedMessage ?: "нет связи"}"
@@ -427,7 +447,11 @@ fun IptvPlayerScreen() {
 
     LaunchedEffect(Unit) {
         if (playlistUrl.isNotBlank()) {
-            loadPlaylist(playlistUrl, saveAsPlaylist = false)
+            loadPlaylist(
+                url = playlistUrl,
+                saveAsPlaylist = false,
+                epgEnabled = prefs.isActivePlaylistEpgEnabled()
+            )
         } else {
             syncEpg(force = false)
         }
@@ -551,7 +575,6 @@ fun IptvPlayerScreen() {
 
     if (showSettingsScreen) {
         SettingsScreen(
-            prefs = prefs,
             savedPlaylists = savedPlaylists,
             activePlaylistId = activePlaylistId,
             activePlaylistUrl = playlistUrl,
@@ -564,18 +587,36 @@ fun IptvPlayerScreen() {
                 playlistUrl = item.url
                 prefs.setActivePlaylistId(item.id)
                 activePlaylistId = item.id
-                loadPlaylist(item.url, saveAsPlaylist = false)
+                loadPlaylist(
+                    url = item.url,
+                    saveAsPlaylist = false,
+                    epgEnabled = item.epgEnabled
+                )
                 showSettingsScreen = false
             },
-            onAddAndLoadPlaylist = { title, url ->
+            onTogglePlaylistEpg = { item, enabled ->
+                savedPlaylists = prefs.setPlaylistEpgEnabled(item.id, enabled)
+                val isCurrent = item.id == activePlaylistId ||
+                    item.url.equals(playlistUrl.trim(), ignoreCase = true)
+                if (isCurrent) {
+                    syncEpg(force = true, allowAutoForPlaylist = enabled)
+                }
+            },
+            onAddAndLoadPlaylist = { title, url, epgEnabled ->
                 playlistUrl = url.trim()
-                loadPlaylist(url, saveAsPlaylist = true, title = title)
+                loadPlaylist(
+                    url = url,
+                    saveAsPlaylist = true,
+                    title = title,
+                    epgEnabled = epgEnabled
+                )
                 showSettingsScreen = false
             },
             onDeletePlaylist = { id ->
                 savedPlaylists = prefs.removePlaylist(id)
                 activePlaylistId = prefs.getActivePlaylistId()
                 playlistUrl = prefs.getActivePlaylistUrl()
+                syncEpg(force = true)
             },
             onSaveEpg = { epgInput, forceReload ->
                 prefs.setCustomEpgUrl(epgInput.trim())
@@ -1115,7 +1156,6 @@ fun IptvPlayerScreen() {
 
 @Composable
 private fun SettingsScreen(
-    prefs: AppPrefs,
     savedPlaylists: List<SavedPlaylist>,
     activePlaylistId: String?,
     activePlaylistUrl: String,
@@ -1125,12 +1165,14 @@ private fun SettingsScreen(
     epgStatus: String?,
     onBack: () -> Unit,
     onSelectPlaylist: (SavedPlaylist) -> Unit,
-    onAddAndLoadPlaylist: (title: String, url: String) -> Unit,
+    onTogglePlaylistEpg: (SavedPlaylist, Boolean) -> Unit,
+    onAddAndLoadPlaylist: (title: String, url: String, epgEnabled: Boolean) -> Unit,
     onDeletePlaylist: (id: String) -> Unit,
     onSaveEpg: (epgUrl: String, forceReload: Boolean) -> Unit
 ) {
     var newTitle by remember { mutableStateOf("") }
     var newUrl by remember(activePlaylistUrl) { mutableStateOf(activePlaylistUrl) }
+    var newPlaylistEpgEnabled by remember { mutableStateOf(true) }
     var epgInput by remember(customEpgUrl) { mutableStateOf(customEpgUrl) }
     var backFocused by remember { mutableStateOf(false) }
     var savePlaylistFocused by remember { mutableStateOf(false) }
@@ -1201,10 +1243,25 @@ private fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Загружать EPG для этого плейлиста",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Switch(
+                                checked = newPlaylistEpgEnabled,
+                                onCheckedChange = { newPlaylistEpgEnabled = it }
+                            )
+                        }
+
                         Button(
                             onClick = {
                                 if (newUrl.isNotBlank()) {
-                                    onAddAndLoadPlaylist(newTitle, newUrl)
+                                    onAddAndLoadPlaylist(newTitle, newUrl, newPlaylistEpgEnabled)
                                     newTitle = ""
                                 }
                             },
@@ -1250,13 +1307,17 @@ private fun SettingsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = item.url,
+                                            text = if (item.epgEnabled) "EPG: вкл • ${item.url}" else "EPG: выкл • ${item.url}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF94A3B8),
+                                            color = if (item.epgEnabled) Color(0xFF94A3B8) else Color(0xFFFBBF24),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Switch(
+                                        checked = item.epgEnabled,
+                                        onCheckedChange = { checked -> onTogglePlaylistEpg(item, checked) }
+                                    )
                                     TextButton(onClick = { onDeletePlaylist(item.id) }) {
                                         Text("Удалить", color = Color(0xFFF87171))
                                     }
