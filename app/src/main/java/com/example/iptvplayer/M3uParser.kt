@@ -31,11 +31,13 @@ object M3uParser {
     private val epgAttrKeys = setOf("url-tvg", "x-tvg-url", "tvg-url")
 
     suspend fun loadFromUrl(url: String): Result<List<Channel>> = withContext(Dispatchers.IO) {
+        loadParsedFromUrl(url).map { it.channels }
+    }
+
+    suspend fun loadParsedFromUrl(url: String): Result<ParsedM3u> = withContext(Dispatchers.IO) {
         runCatching {
             StreamUtils.openSmartStream(url).use { stream ->
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                    parseReader(reader)
-                }
+                parseStream(stream)
             }
         }
     }
