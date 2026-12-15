@@ -30,6 +30,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -90,7 +92,8 @@ class MainActivity : ComponentActivity() {
 private fun Modifier.tvSelectable(
     isFocused: Boolean,
     onFocusChange: (Boolean) -> Unit,
-    onActivate: () -> Unit
+    onActivate: () -> Unit,
+    borderRadiusDp: Int = 10
 ): Modifier = this
     .onFocusChanged { onFocusChange(it.isFocused) }
     .focusable()
@@ -109,7 +112,7 @@ private fun Modifier.tvSelectable(
             Modifier.border(
                 width = 2.dp,
                 color = Color(0xFF38BDF8),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(borderRadiusDp.dp)
             )
         } else {
             Modifier
@@ -206,6 +209,8 @@ fun IptvPlayerScreen() {
     var errorText by remember { mutableStateOf<String?>(null) }
     var retryCounter by remember { mutableIntStateOf(0) }
 
+    val overlayEpgFocusRequester = remember { FocusRequester() }
+
     LaunchedEffect(exitHintVisible) {
         if (exitHintVisible) {
             delay(2500L)
@@ -226,6 +231,13 @@ fun IptvPlayerScreen() {
             delay(3500L)
             showPlayerControls = false
             showOverlayEpg = false
+        }
+    }
+
+    LaunchedEffect(showPlayerControls, isFullscreen) {
+        if (showPlayerControls) {
+            delay(50L)
+            runCatching { overlayEpgFocusRequester.requestFocus() }
         }
     }
 
@@ -611,6 +623,14 @@ fun IptvPlayerScreen() {
     var fullscreenBtnFocused by remember { mutableStateOf(false) }
     var overlayEpgBtnFocused by remember { mutableStateOf(false) }
 
+    LaunchedEffect(filteredChannels.size, selectedGroup, searchQuery) {
+        if (filteredChannels.isEmpty()) {
+            focusedIndex = -1
+        } else if (focusedIndex >= filteredChannels.size) {
+            focusedIndex = filteredChannels.lastIndex
+        }
+    }
+
     LaunchedEffect(focusedIndex) {
         if (focusedIndex in filteredChannels.indices) {
             listState.animateScrollToItem(focusedIndex)
@@ -673,6 +693,7 @@ fun IptvPlayerScreen() {
                             val startSec = prog.startMillis / 1000L
                             val nowSec = System.currentTimeMillis() / 1000L
                             val offsetSec = (nowSec - startSec).coerceAtLeast(1L)
+                            var itemFocused by remember(prog.startMillis, prog.title) { mutableStateOf(false) }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -683,6 +704,25 @@ fun IptvPlayerScreen() {
                                             catchupUrl != null -> Color(0xFF0F172A)
                                             else -> Color(0xFF0F172A).copy(alpha = 0.6f)
                                         }
+                                    )
+                                    .tvSelectable(
+                                        isFocused = itemFocused,
+                                        onFocusChange = { itemFocused = it },
+                                        onActivate = {
+                                            if (catchupUrl != null) {
+                                                scheduleChannel = null
+                                                showOverlayEpg = false
+                                                startMedia(
+                                                    channel = targetCh,
+                                                    customStreamUrl = catchupUrl,
+                                                    customArchiveTitle = "Архив: ${prog.title}",
+                                                    archiveDurationMs = durationMs,
+                                                    archiveStartSec = startSec,
+                                                    archiveOffsetSec = offsetSec
+                                                )
+                                            }
+                                        },
+                                        borderRadiusDp = 8
                                     )
                                     .clickable(enabled = catchupUrl != null) {
                                         if (catchupUrl != null) {
@@ -798,13 +838,17 @@ fun IptvPlayerScreen() {
                 .background(Color.Black)
                 .focusable()
                 .onKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyUp && isArchiveMode) {
-                        when (event.key) {
-                            Key.DirectionLeft, Key.MediaRewind, Key.MediaPrevious -> {
+                    if (event.type == KeyEventType.KeyUp) {
+                        when {
+                            event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter -> {
+                                bumpPlayerUi(!showPlayerControls)
+                                true
+                            }
+                            isArchiveMode && (event.key == Key.DirectionLeft || event.key == Key.MediaRewind || event.key == Key.MediaPrevious) -> {
                                 seekArchiveBy(-15_000L)
                                 true
                             }
-                            Key.DirectionRight, Key.MediaFastForward, Key.MediaNext -> {
+                            isArchiveMode && (event.key == Key.DirectionRight || event.key == Key.MediaFastForward || event.key == Key.MediaNext) -> {
                                 seekArchiveBy(30_000L)
                                 true
                             }
@@ -930,13 +974,15 @@ fun IptvPlayerScreen() {
                         color = Color(0xCC0F172A),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
+                            .focusRequester(overlayEpgFocusRequester)
                             .tvSelectable(
                                 isFocused = overlayEpgBtnFocused,
                                 onFocusChange = { overlayEpgBtnFocused = it },
                                 onActivate = {
                                     showOverlayEpg = !showOverlayEpg
                                     bumpPlayerUi(true)
-                                }
+                                },
+                                borderRadiusDp = 8
                             )
                             .clickable {
                                 showOverlayEpg = !showOverlayEpg
@@ -962,7 +1008,8 @@ fun IptvPlayerScreen() {
                                     showPlayerControls = false
                                     showOverlayEpg = false
                                     isFullscreen = false
-                                }
+                                },
+                                borderRadiusDp = 8
                             )
                             .clickable {
                                 showPlayerControls = false
@@ -1126,13 +1173,15 @@ fun IptvPlayerScreen() {
                             color = Color(0xCC0F172A),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
+                                .focusRequester(overlayEpgFocusRequester)
                                 .tvSelectable(
                                     isFocused = overlayEpgBtnFocused,
                                     onFocusChange = { overlayEpgBtnFocused = it },
                                     onActivate = {
                                         showOverlayEpg = !showOverlayEpg
                                         bumpPlayerUi(true)
-                                    }
+                                    },
+                                    borderRadiusDp = 8
                                 )
                                 .clickable {
                                     showOverlayEpg = !showOverlayEpg
@@ -1157,7 +1206,8 @@ fun IptvPlayerScreen() {
                                     onActivate = {
                                         showPlayerControls = false
                                         isFullscreen = true
-                                    }
+                                    },
+                                    borderRadiusDp = 8
                                 )
                                 .clickable {
                                     showPlayerControls = false
@@ -1271,10 +1321,17 @@ fun IptvPlayerScreen() {
             ) {
                 items(groups) { group ->
                     val active = group == selectedGroup
+                    var groupFocused by remember(group) { mutableStateOf(false) }
                     FilterChip(
                         selected = active,
                         onClick = { selectedGroup = group },
-                        label = { Text(group, maxLines = 1) }
+                        label = { Text(group, maxLines = 1) },
+                        modifier = Modifier
+                            .onFocusChanged { groupFocused = it.isFocused }
+                            .then(
+                                if (groupFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
+                                else Modifier
+                            )
                     )
                 }
             }
@@ -1513,8 +1570,15 @@ private fun SettingsScreen(
     var epgInput by remember(customEpgUrl) { mutableStateOf(customEpgUrl) }
     var backFocused by remember { mutableStateOf(false) }
     var exitFocused by remember { mutableStateOf(false) }
+    var diagFocused by remember { mutableStateOf(false) }
     var savePlaylistFocused by remember { mutableStateOf(false) }
     var saveEpgFocused by remember { mutableStateOf(false) }
+    val backFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(50L)
+        runCatching { backFocusRequester.requestFocus() }
+    }
 
     Column(
         modifier = Modifier
@@ -1536,12 +1600,22 @@ private fun SettingsScreen(
                 fontWeight = FontWeight.Bold
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onOpenDiagnostics) {
+                OutlinedButton(
+                    onClick = onOpenDiagnostics,
+                    border = BorderStroke(
+                        1.dp,
+                        if (diagFocused) Color(0xFF38BDF8) else Color(0xFF334155)
+                    ),
+                    modifier = Modifier
+                        .onFocusChanged { diagFocused = it.isFocused }
+                        .focusable()
+                ) {
                     Text("Лог и диагностика")
                 }
                 OutlinedButton(
                     onClick = onBack,
                     modifier = Modifier
+                        .focusRequester(backFocusRequester)
                         .onFocusChanged { backFocused = it.isFocused }
                         .focusable()
                         .then(
@@ -1645,6 +1719,7 @@ private fun SettingsScreen(
                             savedPlaylists.forEach { item ->
                                 val isSelected = item.id == activePlaylistId ||
                                     item.url.equals(activePlaylistUrl.trim(), ignoreCase = true)
+                                var rowFocused by remember(item.id) { mutableStateOf(false) }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1652,6 +1727,12 @@ private fun SettingsScreen(
                                         .background(
                                             if (isSelected) Color(0xFF0284C7).copy(alpha = 0.25f)
                                             else Color(0xFF0F172A)
+                                        )
+                                        .tvSelectable(
+                                            isFocused = rowFocused,
+                                            onFocusChange = { rowFocused = it },
+                                            onActivate = { onSelectPlaylist(item) },
+                                            borderRadiusDp = 8
                                         )
                                         .clickable { onSelectPlaylist(item) }
                                         .padding(10.dp),
