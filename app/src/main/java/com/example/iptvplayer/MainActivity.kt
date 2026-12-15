@@ -3,6 +3,7 @@ package com.example.iptvplayer
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -107,6 +108,11 @@ private fun Modifier.tvSelectable(
             Modifier
         }
     )
+
+@OptIn(UnstableApi::class)
+private fun PlayerView.hideProgressBar() {
+    findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility = View.GONE
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -494,9 +500,10 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        setShowTimeBar(false)
+                        hideProgressBar()
                     }
                 },
+                update = { it.hideProgressBar() },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -640,9 +647,10 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        setShowTimeBar(false)
+                        hideProgressBar()
                     }
                 },
+                update = { it.hideProgressBar() },
                 modifier = Modifier.fillMaxSize()
             )
             if (currentChannel == null) {
