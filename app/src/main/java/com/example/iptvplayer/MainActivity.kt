@@ -41,7 +41,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -116,6 +115,10 @@ fun IptvPlayerScreen() {
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
 
+    val defaultUserAgent = remember {
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    }
+
     var playlistUrl by remember {
         mutableStateOf("https://iptv-org.github.io/iptv/languages/rus.m3u")
     }
@@ -179,9 +182,7 @@ fun IptvPlayerScreen() {
 
     val httpFactory = remember {
         DefaultHttpDataSource.Factory()
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-            )
+            .setUserAgent(defaultUserAgent)
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(25000)
             .setAllowCrossProtocolRedirects(true)
@@ -218,10 +219,18 @@ fun IptvPlayerScreen() {
             }
     }
 
+    fun applyChannelHeaders(channel: Channel) {
+        val ua = channel.userAgent?.takeIf { it.isNotBlank() } ?: defaultUserAgent
+        val extraHeaders = channel.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+        httpFactory.setUserAgent(ua)
+        httpFactory.setDefaultRequestProperties(extraHeaders)
+    }
+
     fun startMedia(channel: Channel) {
         errorText = null
         currentChannel = channel
         retryCounter = 0
+        applyChannelHeaders(channel)
         val mediaItem = MediaItem.Builder()
             .setUri(channel.url)
             .setLiveConfiguration(
@@ -253,6 +262,7 @@ fun IptvPlayerScreen() {
                     scope.launch {
                         delay(700L * retryCounter)
                         if (currentChannel?.url == active.url) {
+                            applyChannelHeaders(active)
                             exoPlayer.setMediaItem(MediaItem.fromUri(active.url))
                             exoPlayer.prepare()
                             exoPlayer.play()
