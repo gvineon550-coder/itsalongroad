@@ -8,7 +8,8 @@ import java.util.UUID
 data class SavedPlaylist(
     val id: String,
     val title: String,
-    val url: String
+    val url: String,
+    val epgEnabled: Boolean = true
 )
 
 class AppPrefs(context: Context) {
@@ -35,7 +36,15 @@ class AppPrefs(context: Context) {
                 val url = obj.optString("url").trim()
                 if (url.isNotEmpty()) {
                     val title = obj.optString("title").trim().ifBlank { deriveTitle(url) }
-                    result.add(SavedPlaylist(id = id, title = title, url = url))
+                    val epgEnabled = obj.optBoolean("epgEnabled", true)
+                    result.add(
+                        SavedPlaylist(
+                            id = id,
+                            title = title,
+                            url = url,
+                            epgEnabled = epgEnabled
+                        )
+                    )
                 }
             }
             result
@@ -51,26 +60,35 @@ class AppPrefs(context: Context) {
                 .put("id", item.id.ifBlank { UUID.randomUUID().toString() })
                 .put("title", item.title.trim().ifBlank { deriveTitle(cleanUrl) })
                 .put("url", cleanUrl)
+                .put("epgEnabled", item.epgEnabled)
             arr.put(obj)
         }
         prefs.edit().putString(KEY_PLAYLISTS_JSON, arr.toString()).apply()
     }
 
-    fun addOrSelectPlaylist(url: String, title: String = ""): List<SavedPlaylist> {
+    fun addOrSelectPlaylist(
+        url: String,
+        title: String = "",
+        epgEnabled: Boolean = true
+    ): List<SavedPlaylist> {
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty()) return getPlaylists()
         val current = getPlaylists().toMutableList()
         val existingIndex = current.indexOfFirst { it.url.equals(cleanUrl, ignoreCase = true) }
         val chosen: SavedPlaylist = if (existingIndex >= 0) {
             val existing = current[existingIndex]
-            val updated = if (title.isNotBlank()) existing.copy(title = title.trim()) else existing
+            val updated = existing.copy(
+                title = if (title.isNotBlank()) title.trim() else existing.title,
+                epgEnabled = epgEnabled
+            )
             current[existingIndex] = updated
             updated
         } else {
             val created = SavedPlaylist(
                 id = UUID.randomUUID().toString(),
                 title = title.trim().ifBlank { deriveTitle(cleanUrl) },
-                url = cleanUrl
+                url = cleanUrl,
+                epgEnabled = epgEnabled
             )
             current.add(0, created)
             created
@@ -79,6 +97,25 @@ class AppPrefs(context: Context) {
         setActivePlaylistId(chosen.id)
         setActivePlaylistUrl(chosen.url)
         return current
+    }
+
+    fun setPlaylistEpgEnabled(id: String, enabled: Boolean): List<SavedPlaylist> {
+        val current = getPlaylists().toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx >= 0) {
+            current[idx] = current[idx].copy(epgEnabled = enabled)
+            savePlaylists(current)
+        }
+        return current
+    }
+
+    fun isActivePlaylistEpgEnabled(): Boolean {
+        val activeId = getActivePlaylistId()
+        val activeUrl = getActivePlaylistUrl().trim()
+        val list = getPlaylists()
+        val match = list.firstOrNull { it.id == activeId }
+            ?: list.firstOrNull { it.url.equals(activeUrl, ignoreCase = true) }
+        return match?.epgEnabled ?: true
     }
 
     fun removePlaylist(id: String): List<SavedPlaylist> {
@@ -159,9 +196,10 @@ class AppPrefs(context: Context) {
         return result
     }
 
-    fun getEffectiveEpgUrls(): List<String> {
+    fun getEffectiveEpgUrls(allowAutoForPlaylist: Boolean = isActivePlaylistEpgEnabled()): List<String> {
         val custom = getCustomEpgUrl().trim()
         if (custom.isNotEmpty()) return listOf(custom)
+        if (!allowAutoForPlaylist) return emptyList()
         return getAutoEpgUrls()
     }
 
