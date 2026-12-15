@@ -60,12 +60,67 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 private const val GITHUB_OWNER = "gvineon550-coder"
 private const val GITHUB_REPO = "itsalongroad"
+
+private data class GhReleaseInfo(
+    val tagName: String,
+    val versionCode: Int,
+    val apkUrl: String,
+    val apkName: String
+)
+
+private suspend fun queryLatestGitHubRelease(
+    owner: String,
+    repo: String,
+    userAgent: String
+): Result<GhReleaseInfo?> = withContext(Dispatchers.IO) {
+    runCatching {
+        val apiUrl = "https://api.github.com/repos/${owner.trim()}/${repo.trim()}/releases/latest"
+        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 12000
+            readTimeout = 15000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", userAgent)
+            setRequestProperty("Accept", "application/vnd.github+json")
+        }
+        val body = conn.inputStream.use { it.bufferedReader(Charsets.UTF_8).readText() }
+        val json = JSONObject(body)
+        val tag = json.optString("tag_name", "").trim()
+        val assets = json.optJSONArray("assets")
+        var apkUrl = ""
+        var apkName = ""
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val item = assets.optJSONObject(i) ?: continue
+                val name = item.optString("name", "")
+                val url = item.optString("browser_download_url", "")
+                if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                    apkName = name
+                    apkUrl = url
+                    break
+                }
+            }
+        }
+        if (apkUrl.isEmpty()) return@runCatching null
+        val code = tag.filter { it.isDigit() }.toIntOrNull() ?: 0
+        GhReleaseInfo(
+            tagName = tag.ifEmpty { "latest" },
+            versionCode = code,
+            apkUrl = apkUrl,
+            apkName = apkName.ifEmpty { "update.apk" }
+        )
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,7 +242,7 @@ fun IptvPlayerScreen() {
     var epgStatus by remember { mutableStateOf<String?>(null) }
 
     var otaStatus by remember { mutableStateOf<String?>(null) }
-    var otaRelease by remember { mutableStateOf<GitHubReleaseApk?>(null) }
+    var otaRelease by remember { mutableStateOf<GhReleaseInfo?>(null) }
     var otaDownloading by remember { mutableStateOf(false) }
     var otaProgress by remember { mutableIntStateOf(0) }
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
@@ -284,7 +339,7 @@ fun IptvPlayerScreen() {
             otaRelease = null
             downloadedApkFile = null
             val curCode = OtaUpdater.currentVersionCode(context)
-            OtaUpdater.fetchLatestRelease(GITHUB_OWNER, GITHUB_REPO).fold(
+            queryLatestGitHubRelease(GITHUB_OWNER, GITHUB_REPO, defaultUserAgent).fold(
                 onSuccess = { rel ->
                     if (rel == null) {
                         otaStatus = "GitHub: в последнем релизе нет .apk"
@@ -304,7 +359,7 @@ fun IptvPlayerScreen() {
         }
     }
 
-    fun downloadAndInstallGitHub(release: GitHubReleaseApk) {
+    fun downloadAndInstallGitHub(release: GhReleaseInfo) {
         if (otaDownloading) return
         scope.launch {
             otaDownloading = true
@@ -1511,7 +1566,6 @@ fun IptvPlayerScreen() {
                             modifier = Modifier
                                 .focusRequester(settingsBtnFocusRequester)
                                 .onFocusChanged { settingsBtnFocused = it.isFocused }
-                                .focusable()
                         ) {
                             Text("Настройки")
                         }
@@ -1888,7 +1942,7 @@ private fun SettingsScreen(
     effectiveEpgUrls: List<String>,
     epgStatus: String?,
     otaStatus: String?,
-    otaRelease: GitHubReleaseApk?,
+    otaRelease: GhReleaseInfo?,
     otaDownloading: Boolean,
     otaProgress: Int,
     downloadedApkFile: File?,
@@ -1901,7 +1955,7 @@ private fun SettingsScreen(
     onDeletePlaylist: (id: String) -> Unit,
     onSaveEpg: (epgUrl: String, forceReload: Boolean) -> Unit,
     onCheckGitHubUpdate: () -> Unit,
-    onDownloadAndInstallGitHub: (GitHubReleaseApk) -> Unit,
+    onDownloadAndInstallGitHub: (GhReleaseInfo) -> Unit,
     onInstallDownloadedApk: (File) -> Unit
 ) {
     val context = LocalContext.current
@@ -1950,9 +2004,7 @@ private fun SettingsScreen(
                         1.dp,
                         if (diagFocused) Color(0xFF38BDF8) else Color(0xFF334155)
                     ),
-                    modifier = Modifier
-                        .onFocusChanged { diagFocused = it.isFocused }
-                        .focusable()
+                    modifier = Modifier.onFocusChanged { diagFocused = it.isFocused }
                 ) {
                     Text("Лог и диагностика")
                 }
@@ -1961,7 +2013,6 @@ private fun SettingsScreen(
                     modifier = Modifier
                         .focusRequester(backFocusRequester)
                         .onFocusChanged { backFocused = it.isFocused }
-                        .focusable()
                         .then(
                             if (backFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(20.dp))
                             else Modifier
@@ -1977,7 +2028,6 @@ private fun SettingsScreen(
                     ),
                     modifier = Modifier
                         .onFocusChanged { exitFocused = it.isFocused }
-                        .focusable()
                         .then(
                             if (exitFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
                             else Modifier
@@ -2045,7 +2095,6 @@ private fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { savePlaylistFocused = it.isFocused }
-                                .focusable()
                                 .then(
                                     if (savePlaylistFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
                                     else Modifier
@@ -2138,7 +2187,6 @@ private fun SettingsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .onFocusChanged { saveEpgFocused = it.isFocused }
-                                    .focusable()
                                     .then(
                                         if (saveEpgFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
                                         else Modifier
@@ -2204,7 +2252,6 @@ private fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { checkOtaFocused = it.isFocused }
-                                .focusable()
                                 .then(
                                     if (checkOtaFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
                                     else Modifier
@@ -2220,23 +2267,24 @@ private fun SettingsScreen(
                             )
                         }
 
-                        if (otaRelease != null && !otaDownloading) {
+                        val availableRelease = otaRelease
+                        if (availableRelease != null && !otaDownloading) {
                             Button(
-                                onClick = { onDownloadAndInstallGitHub(otaRelease) },
+                                onClick = { onDownloadAndInstallGitHub(availableRelease) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .onFocusChanged { installOtaFocused = it.isFocused }
-                                    .focusable()
                                     .then(
                                         if (installOtaFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
                                         else Modifier
                                     )
                             ) {
-                                Text("Скачать и установить ${otaRelease.tagName}")
+                                Text("Скачать и установить ${availableRelease.tagName}")
                             }
                         } else if (downloadedApkFile != null && downloadedApkFile.exists() && !otaDownloading) {
+                            val readyApk = downloadedApkFile!!
                             OutlinedButton(
-                                onClick = { onInstallDownloadedApk(downloadedApkFile) },
+                                onClick = { onInstallDownloadedApk(readyApk) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Установить скачанный APK")
