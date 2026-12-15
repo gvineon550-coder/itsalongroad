@@ -10,6 +10,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -110,13 +113,25 @@ private fun Modifier.tvSelectable(
     )
 
 @OptIn(UnstableApi::class)
-private fun PlayerView.configureForMode(isArchive: Boolean) {
+private fun PlayerView.syncPlaybackUi(
+    isArchive: Boolean,
+    showControls: Boolean,
+    revealNow: Boolean
+) {
     findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility =
         if (isArchive) View.VISIBLE else View.GONE
     setShowFastForwardButton(isArchive)
     setShowRewindButton(isArchive)
-    controllerShowTimeoutMs = 4000
-    controllerAutoShow = true
+    useController = showControls
+    if (showControls) {
+        controllerShowTimeoutMs = 3500
+        controllerAutoShow = false
+        if (revealNow) {
+            showController()
+        }
+    } else {
+        hideController()
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -142,8 +157,10 @@ fun IptvPlayerScreen() {
 
     var showSettingsScreen by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var showPlayerControls by remember { mutableStateOf(false) }
+    var revealControllerTick by remember { mutableIntStateOf(0) }
     var showOverlayEpg by remember { mutableStateOf(false) }
-    var overlayTick by remember { mutableIntStateOf(0) }
+    var uiActivityTick by remember { mutableIntStateOf(0) }
     var scheduleChannel by remember { mutableStateOf<Channel?>(null) }
     var archiveLabel by remember { mutableStateOf<String?>(null) }
     var isArchiveMode by remember { mutableStateOf(false) }
@@ -156,9 +173,18 @@ fun IptvPlayerScreen() {
     var errorText by remember { mutableStateOf<String?>(null) }
     var retryCounter by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(showOverlayEpg, overlayTick) {
-        if (showOverlayEpg) {
-            delay(4000L)
+    fun bumpPlayerUi(revealControls: Boolean = true) {
+        if (revealControls) {
+            showPlayerControls = true
+            revealControllerTick += 1
+        }
+        uiActivityTick += 1
+    }
+
+    LaunchedEffect(showPlayerControls, showOverlayEpg, uiActivityTick) {
+        if (showPlayerControls || showOverlayEpg) {
+            delay(3500L)
+            showPlayerControls = false
             showOverlayEpg = false
         }
     }
@@ -169,9 +195,9 @@ fun IptvPlayerScreen() {
     }
 
     val filteredChannels = remember(channels, selectedGroup, searchQuery) {
+        val query = searchQuery.trim()
         channels.filter { ch ->
             val groupMatch = selectedGroup == "Все" || ch.group.equals(selectedGroup, ignoreCase = true)
-            val query = searchQuery.trim()
             val queryMatch = query.isEmpty() ||
                 ch.name.contains(query, ignoreCase = true) ||
                 ch.group.contains(query, ignoreCase = true)
@@ -181,10 +207,10 @@ fun IptvPlayerScreen() {
 
     fun syncEpg(discoveredUrls: List<String> = emptyList(), force: Boolean = false) {
         if (discoveredUrls.isNotEmpty()) {
-            autoEpgUrls = prefs.mergeAutoEpgUrls(discoveredUrls)
+            autoEpgUrls = prefs.mergeAutoEpgUrls(discoveredUrls.take(3))
         }
         customEpgUrl = prefs.getCustomEpgUrl()
-        val sources = prefs.getEffectiveEpgUrls()
+        val sources = prefs.getEffectiveEpgUrls().take(3)
         effectiveEpgUrls = sources
 
         if (sources.isEmpty()) {
@@ -233,11 +259,12 @@ fun IptvPlayerScreen() {
     }
 
     BackHandler(
-        enabled = scheduleChannel != null || showOverlayEpg || isFullscreen || showSettingsScreen
+        enabled = scheduleChannel != null || showOverlayEpg || showPlayerControls || isFullscreen || showSettingsScreen
     ) {
         when {
             scheduleChannel != null -> scheduleChannel = null
             showOverlayEpg -> showOverlayEpg = false
+            showPlayerControls -> showPlayerControls = false
             isFullscreen -> isFullscreen = false
             showSettingsScreen -> showSettingsScreen = false
         }
@@ -246,14 +273,14 @@ fun IptvPlayerScreen() {
     val httpFactory = remember {
         DefaultHttpDataSource.Factory()
             .setUserAgent(defaultUserAgent)
-            .setConnectTimeoutMs(15000)
-            .setReadTimeoutMs(25000)
+            .setConnectTimeoutMs(12000)
+            .setReadTimeoutMs(20000)
             .setAllowCrossProtocolRedirects(true)
     }
 
     val loadControl = remember {
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15000, 60000, 2000, 4000)
+            .setBufferDurationsMs(8000, 30000, 1500, 3000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -296,6 +323,8 @@ fun IptvPlayerScreen() {
         currentChannel = channel
         archiveLabel = customArchiveTitle
         isArchiveMode = customStreamUrl != null
+        showPlayerControls = false
+        showOverlayEpg = false
         retryCounter = 0
         if (!isArchiveMode) {
             prefs.setLastChannelUrl(channel.url)
@@ -377,16 +406,15 @@ fun IptvPlayerScreen() {
                     channels = list
                     selectedGroup = "Все"
 
-                    val discovered = buildList {
-                        addAll(parsed.epgUrls)
-                        list.mapNotNull { it.epgUrl.takeIf(String::isNotBlank) }.forEach { add(it) }
-                    }
-                    syncEpg(discoveredUrls = discovered, force = false)
-
                     val lastUrl = prefs.getLastChannelUrl()
                     val targetChannel = list.firstOrNull { it.url == lastUrl } ?: list.firstOrNull()
                     if (targetChannel != null && (currentChannel == null || list.none { it.url == currentChannel?.url })) {
                         startMedia(targetChannel)
+                    }
+
+                    val discovered = parsed.epgUrls.take(3)
+                    if (discovered.isNotEmpty()) {
+                        syncEpg(discoveredUrls = discovered, force = false)
                     }
                 },
                 onFailure = { err ->
@@ -398,9 +426,10 @@ fun IptvPlayerScreen() {
     }
 
     LaunchedEffect(Unit) {
-        syncEpg(force = false)
         if (playlistUrl.isNotBlank()) {
             loadPlaylist(playlistUrl, saveAsPlaylist = false)
+        } else {
+            syncEpg(force = false)
         }
     }
 
@@ -561,36 +590,51 @@ fun IptvPlayerScreen() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black),
+                .background(Color.Black)
+                .clickable {
+                    val nextState = !showPlayerControls
+                    showPlayerControls = nextState
+                    if (nextState) revealControllerTick += 1 else showOverlayEpg = false
+                    uiActivityTick += 1
+                },
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        configureForMode(isArchiveMode)
+                        syncPlaybackUi(isArchiveMode, showPlayerControls, revealNow = showPlayerControls)
                     }
                 },
-                update = { it.configureForMode(isArchiveMode) },
+                update = {
+                    it.syncPlaybackUi(
+                        isArchive = isArchiveMode,
+                        showControls = showPlayerControls,
+                        revealNow = revealControllerTick > 0 && showPlayerControls
+                    )
+                },
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (showOverlayEpg) {
+            AnimatedVisibility(
+                visible = showOverlayEpg && currentChannel != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(16.dp)
+                    .fillMaxWidth(0.75f)
+            ) {
                 Surface(
                     color = Color(0xE60F172A),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, Color(0xFF334155)),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(16.dp)
-                        .fillMaxWidth(0.75f)
-                        .clickable {
-                            overlayTick += 1
-                            currentChannel?.let { scheduleChannel = it }
-                        }
+                    modifier = Modifier.clickable {
+                        bumpPlayerUi(true)
+                        currentChannel?.let { scheduleChannel = it }
+                    }
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -650,54 +694,66 @@ fun IptvPlayerScreen() {
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            AnimatedVisibility(
+                visible = showPlayerControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
             ) {
-                Surface(
-                    color = Color(0xCC0F172A),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .tvSelectable(
-                            isFocused = overlayEpgBtnFocused,
-                            onFocusChange = { overlayEpgBtnFocused = it },
-                            onActivate = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        color = Color(0xCC0F172A),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .tvSelectable(
+                                isFocused = overlayEpgBtnFocused,
+                                onFocusChange = { overlayEpgBtnFocused = it },
+                                onActivate = {
+                                    showOverlayEpg = !showOverlayEpg
+                                    bumpPlayerUi(true)
+                                }
+                            )
+                            .clickable {
                                 showOverlayEpg = !showOverlayEpg
-                                overlayTick += 1
+                                bumpPlayerUi(true)
                             }
+                    ) {
+                        Text(
+                            text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
+                            color = Color(0xFF38BDF8),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
-                        .clickable {
-                            showOverlayEpg = !showOverlayEpg
-                            overlayTick += 1
-                        }
-                ) {
-                    Text(
-                        text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
-                        color = Color(0xFF38BDF8),
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
+                    }
 
-                Surface(
-                    color = Color(0xCC0F172A),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .tvSelectable(
-                            isFocused = fullscreenBtnFocused,
-                            onFocusChange = { fullscreenBtnFocused = it },
-                            onActivate = { isFullscreen = false }
+                    Surface(
+                        color = Color(0xCC0F172A),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .tvSelectable(
+                                isFocused = fullscreenBtnFocused,
+                                onFocusChange = { fullscreenBtnFocused = it },
+                                onActivate = {
+                                    showPlayerControls = false
+                                    showOverlayEpg = false
+                                    isFullscreen = false
+                                }
+                            )
+                            .clickable {
+                                showPlayerControls = false
+                                showOverlayEpg = false
+                                isFullscreen = false
+                            }
+                    ) {
+                        Text(
+                            text = "Свернуть",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
-                        .clickable { isFullscreen = false }
-                ) {
-                    Text(
-                        text = "Свернуть",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    }
                 }
             }
         }
@@ -715,39 +771,54 @@ fun IptvPlayerScreen() {
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(Color.Black),
+                .background(Color.Black)
+                .clickable {
+                    val nextState = !showPlayerControls
+                    showPlayerControls = nextState
+                    if (nextState) revealControllerTick += 1 else showOverlayEpg = false
+                    uiActivityTick += 1
+                },
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        configureForMode(isArchiveMode)
+                        syncPlaybackUi(isArchiveMode, showPlayerControls, revealNow = showPlayerControls)
                     }
                 },
-                update = { it.configureForMode(isArchiveMode) },
+                update = {
+                    it.syncPlaybackUi(
+                        isArchive = isArchiveMode,
+                        showControls = showPlayerControls,
+                        revealNow = revealControllerTick > 0 && showPlayerControls
+                    )
+                },
                 modifier = Modifier.fillMaxSize()
             )
             if (currentChannel == null) {
                 Text("Выберите канал или откройте Настройки", color = Color(0xFF94A3B8))
             }
 
-            if (showOverlayEpg && currentChannel != null) {
+            AnimatedVisibility(
+                visible = showOverlayEpg && currentChannel != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+                    .fillMaxWidth(0.78f)
+            ) {
                 Surface(
                     color = Color(0xE60F172A),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, Color(0xFF334155)),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                        .fillMaxWidth(0.78f)
-                        .clickable {
-                            overlayTick += 1
-                            scheduleChannel = currentChannel
-                        }
+                    modifier = Modifier.clickable {
+                        bumpPlayerUi(true)
+                        scheduleChannel = currentChannel
+                    }
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -797,54 +868,64 @@ fun IptvPlayerScreen() {
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            AnimatedVisibility(
+                visible = showPlayerControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
             ) {
-                Surface(
-                    color = Color(0xCC0F172A),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .tvSelectable(
-                            isFocused = overlayEpgBtnFocused,
-                            onFocusChange = { overlayEpgBtnFocused = it },
-                            onActivate = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        color = Color(0xCC0F172A),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .tvSelectable(
+                                isFocused = overlayEpgBtnFocused,
+                                onFocusChange = { overlayEpgBtnFocused = it },
+                                onActivate = {
+                                    showOverlayEpg = !showOverlayEpg
+                                    bumpPlayerUi(true)
+                                }
+                            )
+                            .clickable {
                                 showOverlayEpg = !showOverlayEpg
-                                overlayTick += 1
+                                bumpPlayerUi(true)
                             }
+                    ) {
+                        Text(
+                            text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
+                            color = Color(0xFF38BDF8),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
-                        .clickable {
-                            showOverlayEpg = !showOverlayEpg
-                            overlayTick += 1
-                        }
-                ) {
-                    Text(
-                        text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
-                        color = Color(0xFF38BDF8),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
-                }
+                    }
 
-                Surface(
-                    color = Color(0xCC0F172A),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .tvSelectable(
-                            isFocused = fullscreenBtnFocused,
-                            onFocusChange = { fullscreenBtnFocused = it },
-                            onActivate = { isFullscreen = true }
+                    Surface(
+                        color = Color(0xCC0F172A),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .tvSelectable(
+                                isFocused = fullscreenBtnFocused,
+                                onFocusChange = { fullscreenBtnFocused = it },
+                                onActivate = {
+                                    showPlayerControls = false
+                                    isFullscreen = true
+                                }
+                            )
+                            .clickable {
+                                showPlayerControls = false
+                                isFullscreen = true
+                            }
+                    ) {
+                        Text(
+                            text = "Полный экран",
+                            color = Color(0xFF38BDF8),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
-                        .clickable { isFullscreen = true }
-                ) {
-                    Text(
-                        text = "Полный экран",
-                        color = Color(0xFF38BDF8),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    )
+                    }
                 }
             }
         }
@@ -854,6 +935,7 @@ fun IptvPlayerScreen() {
                 .fillMaxWidth()
                 .background(Color(0xFF1E293B))
                 .clickable(enabled = currentChannel != null) {
+                    bumpPlayerUi(true)
                     scheduleChannel = currentChannel
                 }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -873,7 +955,11 @@ fun IptvPlayerScreen() {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(
-                    onClick = { showSettingsScreen = true },
+                    onClick = {
+                        showPlayerControls = false
+                        showOverlayEpg = false
+                        showSettingsScreen = true
+                    },
                     border = BorderStroke(
                         1.dp,
                         if (settingsBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
