@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,8 +44,24 @@ jobs:
         if: always()
         run: rm -f app/release.jks
 
+      - name: Generate SHA-256 checksums
+        if: success()
+        run: |
+          cd app/build/outputs/apk/release
+          sha256sum *.apk > SHA256SUMS.txt
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: IPTV-Player-APK
           path: app/build/outputs/apk/release/*.apk
+
+      - name: Publish APK to GitHub Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.1.0-build.${{ github.run_number }}
+          name: IPTV Player v1.1.0 (build ${{ github.run_number }})
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/release/SHA256SUMS.txt
