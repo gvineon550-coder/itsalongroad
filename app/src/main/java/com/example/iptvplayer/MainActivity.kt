@@ -110,9 +110,13 @@ private fun Modifier.tvSelectable(
     )
 
 @OptIn(UnstableApi::class)
-private fun PlayerView.updateProgressBarVisibility(showForArchive: Boolean) {
+private fun PlayerView.configureForMode(isArchive: Boolean) {
     findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility =
-        if (showForArchive) View.VISIBLE else View.GONE
+        if (isArchive) View.VISIBLE else View.GONE
+    setShowFastForwardButton(isArchive)
+    setShowRewindButton(isArchive)
+    controllerShowTimeoutMs = 4000
+    controllerAutoShow = true
 }
 
 @OptIn(UnstableApi::class)
@@ -136,11 +140,13 @@ fun IptvPlayerScreen() {
     var epgVersion by remember { mutableIntStateOf(0) }
     var epgStatus by remember { mutableStateOf<String?>(null) }
 
-    var showPlaylistBar by remember { mutableStateOf(false) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showOverlayEpg by remember { mutableStateOf(false) }
+    var overlayTick by remember { mutableIntStateOf(0) }
     var scheduleChannel by remember { mutableStateOf<Channel?>(null) }
     var archiveLabel by remember { mutableStateOf<String?>(null) }
+    var isArchiveMode by remember { mutableStateOf(false) }
 
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var selectedGroup by remember { mutableStateOf("Все") }
@@ -149,6 +155,13 @@ fun IptvPlayerScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var retryCounter by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(showOverlayEpg, overlayTick) {
+        if (showOverlayEpg) {
+            delay(4000L)
+            showOverlayEpg = false
+        }
+    }
 
     val groups = remember(channels) {
         val dynamic = channels.map { it.group.ifBlank { "Общие" } }.distinct()
@@ -219,12 +232,14 @@ fun IptvPlayerScreen() {
         }
     }
 
-    BackHandler(enabled = scheduleChannel != null || showOverlayEpg || isFullscreen || showPlaylistBar) {
+    BackHandler(
+        enabled = scheduleChannel != null || showOverlayEpg || isFullscreen || showSettingsScreen
+    ) {
         when {
             scheduleChannel != null -> scheduleChannel = null
             showOverlayEpg -> showOverlayEpg = false
             isFullscreen -> isFullscreen = false
-            showPlaylistBar -> showPlaylistBar = false
+            showSettingsScreen -> showSettingsScreen = false
         }
     }
 
@@ -238,7 +253,7 @@ fun IptvPlayerScreen() {
 
     val loadControl = remember {
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8000, 30000, 1500, 3000)
+            .setBufferDurationsMs(15000, 60000, 2000, 4000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -254,6 +269,8 @@ fun IptvPlayerScreen() {
             .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(30_000L)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
@@ -272,25 +289,38 @@ fun IptvPlayerScreen() {
     fun startMedia(
         channel: Channel,
         customStreamUrl: String? = null,
-        customArchiveTitle: String? = null
+        customArchiveTitle: String? = null,
+        archiveDurationMs: Long? = null
     ) {
         errorText = null
         currentChannel = channel
         archiveLabel = customArchiveTitle
+        isArchiveMode = customStreamUrl != null
         retryCounter = 0
-        prefs.setLastChannelUrl(channel.url)
+        if (!isArchiveMode) {
+            prefs.setLastChannelUrl(channel.url)
+        }
         applyChannelHeaders(channel)
         val targetUri = customStreamUrl ?: channel.url
-        val mediaItem = MediaItem.Builder()
-            .setUri(targetUri)
-            .setLiveConfiguration(
+        val builder = MediaItem.Builder().setUri(targetUri)
+        if (isArchiveMode) {
+            if (archiveDurationMs != null && archiveDurationMs > 0L) {
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(0L)
+                        .setEndPositionMs(archiveDurationMs)
+                        .build()
+                )
+            }
+        } else {
+            builder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
                     .setMaxPlaybackSpeed(1.03f)
                     .setMinPlaybackSpeed(0.97f)
                     .build()
             )
-            .build()
-        exoPlayer.setMediaItem(mediaItem)
+        }
+        exoPlayer.setMediaItem(builder.build())
         exoPlayer.prepare()
         exoPlayer.play()
     }
@@ -306,12 +336,12 @@ fun IptvPlayerScreen() {
 
             override fun onPlayerError(error: PlaybackException) {
                 val active = currentChannel ?: return
-                if (retryCounter < 4) {
+                if (!isArchiveMode && retryCounter < 4) {
                     retryCounter += 1
                     errorText = "Сбой потока, переподключение ($retryCounter/4)..."
                     scope.launch {
                         delay(700L * retryCounter)
-                        if (currentChannel?.url == active.url) {
+                        if (currentChannel?.url == active.url && !isArchiveMode) {
                             applyChannelHeaders(active)
                             exoPlayer.setMediaItem(MediaItem.fromUri(active.url))
                             exoPlayer.prepare()
@@ -330,7 +360,7 @@ fun IptvPlayerScreen() {
         onDispose { exoPlayer.release() }
     }
 
-    fun loadPlaylist(url: String, saveAsPlaylist: Boolean = false) {
+    fun loadPlaylist(url: String, saveAsPlaylist: Boolean = false, title: String = "") {
         val clean = url.trim()
         if (clean.isEmpty()) return
         scope.launch {
@@ -338,7 +368,7 @@ fun IptvPlayerScreen() {
             errorText = null
             prefs.setActivePlaylistUrl(clean)
             if (saveAsPlaylist) {
-                savedPlaylists = prefs.addOrSelectPlaylist(clean)
+                savedPlaylists = prefs.addOrSelectPlaylist(clean, title)
                 activePlaylistId = prefs.getActivePlaylistId()
             }
             M3uParser.loadParsedFromUrl(clean).fold(
@@ -369,7 +399,9 @@ fun IptvPlayerScreen() {
 
     LaunchedEffect(Unit) {
         syncEpg(force = false)
-        loadPlaylist(playlistUrl, saveAsPlaylist = false)
+        if (playlistUrl.isNotBlank()) {
+            loadPlaylist(playlistUrl, saveAsPlaylist = false)
+        }
     }
 
     val activeEpgNow = remember(currentChannel, epgVersion) {
@@ -378,10 +410,9 @@ fun IptvPlayerScreen() {
 
     val listState = rememberLazyListState()
     var focusedIndex by remember { mutableIntStateOf(-1) }
-    var playlistBtnFocused by remember { mutableStateOf(false) }
+    var settingsBtnFocused by remember { mutableStateOf(false) }
     var fullscreenBtnFocused by remember { mutableStateOf(false) }
     var overlayEpgBtnFocused by remember { mutableStateOf(false) }
-    var loadBtnFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusedIndex) {
         if (focusedIndex in filteredChannels.indices) {
@@ -428,6 +459,7 @@ fun IptvPlayerScreen() {
                             } else {
                                 null
                             }
+                            val durationMs = (prog.stopMillis - prog.startMillis).coerceAtLeast(0L)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -446,7 +478,8 @@ fun IptvPlayerScreen() {
                                             startMedia(
                                                 channel = targetCh,
                                                 customStreamUrl = catchupUrl,
-                                                customArchiveTitle = "Архив: ${prog.title}"
+                                                customArchiveTitle = "Архив: ${prog.title}",
+                                                archiveDurationMs = durationMs
                                             )
                                         }
                                     }
@@ -487,6 +520,43 @@ fun IptvPlayerScreen() {
         )
     }
 
+    if (showSettingsScreen) {
+        SettingsScreen(
+            prefs = prefs,
+            savedPlaylists = savedPlaylists,
+            activePlaylistId = activePlaylistId,
+            activePlaylistUrl = playlistUrl,
+            customEpgUrl = customEpgUrl,
+            autoEpgUrls = autoEpgUrls,
+            effectiveEpgUrls = effectiveEpgUrls,
+            epgStatus = epgStatus,
+            onBack = { showSettingsScreen = false },
+            onSelectPlaylist = { item ->
+                playlistUrl = item.url
+                prefs.setActivePlaylistId(item.id)
+                activePlaylistId = item.id
+                loadPlaylist(item.url, saveAsPlaylist = false)
+                showSettingsScreen = false
+            },
+            onAddAndLoadPlaylist = { title, url ->
+                playlistUrl = url.trim()
+                loadPlaylist(url, saveAsPlaylist = true, title = title)
+                showSettingsScreen = false
+            },
+            onDeletePlaylist = { id ->
+                savedPlaylists = prefs.removePlaylist(id)
+                activePlaylistId = prefs.getActivePlaylistId()
+                playlistUrl = prefs.getActivePlaylistUrl()
+            },
+            onSaveEpg = { epgInput, forceReload ->
+                prefs.setCustomEpgUrl(epgInput.trim())
+                customEpgUrl = prefs.getCustomEpgUrl()
+                syncEpg(force = forceReload)
+            }
+        )
+        return
+    }
+
     if (isFullscreen) {
         Box(
             modifier = Modifier
@@ -501,10 +571,10 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        updateProgressBarVisibility(archiveLabel != null)
+                        configureForMode(isArchiveMode)
                     }
                 },
-                update = { it.updateProgressBarVisibility(archiveLabel != null) },
+                update = { it.configureForMode(isArchiveMode) },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -518,6 +588,7 @@ fun IptvPlayerScreen() {
                         .padding(16.dp)
                         .fillMaxWidth(0.75f)
                         .clickable {
+                            overlayTick += 1
                             currentChannel?.let { scheduleChannel = it }
                         }
                 ) {
@@ -592,9 +663,15 @@ fun IptvPlayerScreen() {
                         .tvSelectable(
                             isFocused = overlayEpgBtnFocused,
                             onFocusChange = { overlayEpgBtnFocused = it },
-                            onActivate = { showOverlayEpg = !showOverlayEpg }
+                            onActivate = {
+                                showOverlayEpg = !showOverlayEpg
+                                overlayTick += 1
+                            }
                         )
-                        .clickable { showOverlayEpg = !showOverlayEpg }
+                        .clickable {
+                            showOverlayEpg = !showOverlayEpg
+                            overlayTick += 1
+                        }
                 ) {
                     Text(
                         text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
@@ -648,14 +725,14 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        updateProgressBarVisibility(archiveLabel != null)
+                        configureForMode(isArchiveMode)
                     }
                 },
-                update = { it.updateProgressBarVisibility(archiveLabel != null) },
+                update = { it.configureForMode(isArchiveMode) },
                 modifier = Modifier.fillMaxSize()
             )
             if (currentChannel == null) {
-                Text("Выберите канал", color = Color(0xFF94A3B8))
+                Text("Выберите канал или откройте Настройки", color = Color(0xFF94A3B8))
             }
 
             if (showOverlayEpg && currentChannel != null) {
@@ -667,7 +744,10 @@ fun IptvPlayerScreen() {
                         .align(Alignment.BottomStart)
                         .padding(8.dp)
                         .fillMaxWidth(0.78f)
-                        .clickable { scheduleChannel = currentChannel }
+                        .clickable {
+                            overlayTick += 1
+                            scheduleChannel = currentChannel
+                        }
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -730,9 +810,15 @@ fun IptvPlayerScreen() {
                         .tvSelectable(
                             isFocused = overlayEpgBtnFocused,
                             onFocusChange = { overlayEpgBtnFocused = it },
-                            onActivate = { showOverlayEpg = !showOverlayEpg }
+                            onActivate = {
+                                showOverlayEpg = !showOverlayEpg
+                                overlayTick += 1
+                            }
                         )
-                        .clickable { showOverlayEpg = !showOverlayEpg }
+                        .clickable {
+                            showOverlayEpg = !showOverlayEpg
+                            overlayTick += 1
+                        }
                 ) {
                     Text(
                         text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
@@ -787,16 +873,16 @@ fun IptvPlayerScreen() {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(
-                    onClick = { showPlaylistBar = !showPlaylistBar },
+                    onClick = { showSettingsScreen = true },
                     border = BorderStroke(
                         1.dp,
-                        if (playlistBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
+                        if (settingsBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
                     ),
                     modifier = Modifier
-                        .onFocusChanged { playlistBtnFocused = it.isFocused }
+                        .onFocusChanged { settingsBtnFocused = it.isFocused }
                         .focusable()
                 ) {
-                    Text(if (showPlaylistBar) "Скрыть URL" else "Плейлист")
+                    Text("Настройки")
                 }
             }
 
@@ -833,81 +919,6 @@ fun IptvPlayerScreen() {
                         )
                     }
                 }
-            }
-        }
-
-        if (showPlaylistBar) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF1E293B))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (savedPlaylists.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(savedPlaylists, key = { it.id }) { item ->
-                            val isCurrent = item.url.equals(playlistUrl.trim(), ignoreCase = true) || item.id == activePlaylistId
-                            FilterChip(
-                                selected = isCurrent,
-                                onClick = {
-                                    playlistUrl = item.url
-                                    prefs.setActivePlaylistId(item.id)
-                                    activePlaylistId = item.id
-                                    loadPlaylist(item.url, saveAsPlaylist = false)
-                                    showPlaylistBar = false
-                                },
-                                label = { Text(item.title, maxLines = 1) }
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = playlistUrl,
-                        onValueChange = { playlistUrl = it },
-                        singleLine = true,
-                        label = { Text("M3U URL") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            loadPlaylist(playlistUrl, saveAsPlaylist = true)
-                            showPlaylistBar = false
-                        },
-                        modifier = Modifier
-                            .onFocusChanged { loadBtnFocused = it.isFocused }
-                            .focusable()
-                            .then(
-                                if (loadBtnFocused) {
-                                    Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    ) {
-                        Text("Загрузить")
-                    }
-                }
-
-                Text(
-                    text = epgStatus ?: if (customEpgUrl.isNotBlank()) {
-                        "EPG (свой): $customEpgUrl"
-                    } else if (effectiveEpgUrls.isNotEmpty()) {
-                        "EPG (авто): ${effectiveEpgUrls.first()}"
-                    } else {
-                        "EPG: не задан"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF94A3B8),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
 
@@ -1009,6 +1020,234 @@ fun IptvPlayerScreen() {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    prefs: AppPrefs,
+    savedPlaylists: List<SavedPlaylist>,
+    activePlaylistId: String?,
+    activePlaylistUrl: String,
+    customEpgUrl: String,
+    autoEpgUrls: List<String>,
+    effectiveEpgUrls: List<String>,
+    epgStatus: String?,
+    onBack: () -> Unit,
+    onSelectPlaylist: (SavedPlaylist) -> Unit,
+    onAddAndLoadPlaylist: (title: String, url: String) -> Unit,
+    onDeletePlaylist: (id: String) -> Unit,
+    onSaveEpg: (epgUrl: String, forceReload: Boolean) -> Unit
+) {
+    var newTitle by remember { mutableStateOf("") }
+    var newUrl by remember(activePlaylistUrl) { mutableStateOf(activePlaylistUrl) }
+    var epgInput by remember(customEpgUrl) { mutableStateOf(customEpgUrl) }
+    var backFocused by remember { mutableStateOf(false) }
+    var savePlaylistFocused by remember { mutableStateOf(false) }
+    var saveEpgFocused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0F172A))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Настройки",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .onFocusChanged { backFocused = it.isFocused }
+                    .focusable()
+                    .then(
+                        if (backFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(20.dp))
+                        else Modifier
+                    )
+            ) {
+                Text("Назад")
+            }
+        }
+
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item {
+                Surface(
+                    color = Color(0xFF1E293B),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Плейлисты M3U", fontWeight = FontWeight.Bold)
+
+                        OutlinedTextField(
+                            value = newTitle,
+                            onValueChange = { newTitle = it },
+                            singleLine = true,
+                            label = { Text("Название (необязательно)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = newUrl,
+                            onValueChange = { newUrl = it },
+                            singleLine = true,
+                            label = { Text("Ссылка на плейлист M3U") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                if (newUrl.isNotBlank()) {
+                                    onAddAndLoadPlaylist(newTitle, newUrl)
+                                    newTitle = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { savePlaylistFocused = it.isFocused }
+                                .focusable()
+                                .then(
+                                    if (savePlaylistFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                                    else Modifier
+                                )
+                        ) {
+                            Text("Сохранить и загрузить плейлист")
+                        }
+
+                        if (savedPlaylists.isNotEmpty()) {
+                            Text(
+                                text = "Сохранённые плейлисты:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF94A3B8)
+                            )
+                            savedPlaylists.forEach { item ->
+                                val isSelected = item.id == activePlaylistId ||
+                                    item.url.equals(activePlaylistUrl.trim(), ignoreCase = true)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (isSelected) Color(0xFF0284C7).copy(alpha = 0.25f)
+                                            else Color(0xFF0F172A)
+                                        )
+                                        .clickable { onSelectPlaylist(item) }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF94A3B8),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(onClick = { onDeletePlaylist(item.id) }) {
+                                        Text("Удалить", color = Color(0xFFF87171))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    color = Color(0xFF1E293B),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Телепрограмма (EPG XMLTV / .gz)", fontWeight = FontWeight.Bold)
+
+                        OutlinedTextField(
+                            value = epgInput,
+                            onValueChange = { epgInput = it },
+                            singleLine = true,
+                            label = { Text("Свой URL EPG (пусто = авто из плейлиста)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onSaveEpg(epgInput, true) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { saveEpgFocused = it.isFocused }
+                                    .focusable()
+                                    .then(
+                                        if (saveEpgFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                                        else Modifier
+                                    )
+                            ) {
+                                Text("Применить и обновить")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    epgInput = ""
+                                    onSaveEpg("", true)
+                                }
+                            ) {
+                                Text("Авто")
+                            }
+                        }
+
+                        Text(
+                            text = epgStatus ?: "EPG: не загружен",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF38BDF8)
+                        )
+
+                        if (effectiveEpgUrls.isNotEmpty()) {
+                            Text(
+                                text = "Активные источники: ${effectiveEpgUrls.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF94A3B8),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (autoEpgUrls.isNotEmpty()) {
+                            Text(
+                                text = "Найдено в плейлистах: ${autoEpgUrls.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
                     }
                 }
             }
