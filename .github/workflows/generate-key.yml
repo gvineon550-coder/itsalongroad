@@ -1,0 +1,21 @@
+name: Generate Keystore
+on:
+  workflow_dispatch:
+
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Keystore and Base64
+        run: |
+          keytool -genkeypair -v \
+            -keystore iptv.jks \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias iptv_key \
+            -storepass MySecretPass123 \
+            -keypass MySecretPass123 \
+            -dname "CN=IPTV Player, OU=Dev, O=Home, L=City, ST=State, C=RU"
+          echo "=== СКОПИРУЙ ВСЮ СТРОКУ НИЖЕ ==="
+          base64 -w 0 iptv.jks
+          echo ""
+          echo "=== КОНЕЦ СТРОКИ ==="
