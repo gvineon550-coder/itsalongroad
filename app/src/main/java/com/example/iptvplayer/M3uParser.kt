@@ -15,10 +15,16 @@ data class Channel(
     val tvgId: String = "",
     val logo: String = "",
     val epgUrl: String = "",
+    val catchupType: String = "",
+    val catchupDays: Int = 0,
+    val catchupSource: String = "",
     val headers: Map<String, String> = emptyMap()
 ) {
     val userAgent: String?
         get() = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+
+    val hasCatchupSupport: Boolean
+        get() = catchupSource.isNotBlank() || catchupType.isNotBlank() || catchupDays > 0
 }
 
 data class ParsedM3u(
@@ -45,6 +51,9 @@ object M3uParser {
     fun parseStream(inputStream: InputStream): ParsedM3u {
         val epgUrls = linkedSetOf<String>()
         val playlistHeaders = linkedMapOf<String, String>()
+        var playlistCatchupType = ""
+        var playlistCatchupDays = 0
+        var playlistCatchupSource = ""
         val channels = mutableListOf<Channel>()
 
         var pendingName: String? = null
@@ -52,6 +61,9 @@ object M3uParser {
         var pendingTvgId = ""
         var pendingLogo = ""
         var pendingEpgUrl = ""
+        var pendingCatchupType = ""
+        var pendingCatchupDays = 0
+        var pendingCatchupSource = ""
         var pendingHeaders = linkedMapOf<String, String>()
 
         BufferedReader(InputStreamReader(inputStream, StandardCharsets.UTF_8), 16 * 1024).use { reader ->
@@ -70,6 +82,15 @@ object M3uParser {
                                 "user-agent" -> if (v.isNotBlank()) {
                                     playlistHeaders["User-Agent"] = v
                                 }
+                                "catchup", "catchup-type" -> if (v.isNotBlank()) {
+                                    playlistCatchupType = v
+                                }
+                                "catchup-days", "timeshift" -> {
+                                    playlistCatchupDays = v.toIntOrNull() ?: playlistCatchupDays
+                                }
+                                "catchup-source" -> if (v.isNotBlank()) {
+                                    playlistCatchupSource = v
+                                }
                             }
                         }
                     }
@@ -81,6 +102,12 @@ object M3uParser {
                         pendingLogo = attrs["tvg-logo"] ?: ""
                         pendingEpgUrl = attrs["url-tvg"]?.ifBlank { attrs["x-tvg-url"] ?: "" }
                             ?: epgUrls.firstOrNull().orEmpty()
+                        pendingCatchupType = attrs["catchup"]?.ifBlank { attrs["catchup-type"] ?: "" }
+                            ?: playlistCatchupType
+                        pendingCatchupDays = (attrs["catchup-days"] ?: attrs["timeshift"])
+                            ?.toIntOrNull() ?: playlistCatchupDays
+                        pendingCatchupSource = attrs["catchup-source"]?.ifBlank { playlistCatchupSource }
+                            ?: playlistCatchupSource
 
                         val commaIndex = findTitleCommaIndex(line)
                         pendingName = if (commaIndex >= 0) {
@@ -127,6 +154,9 @@ object M3uParser {
                                 tvgId = pendingTvgId,
                                 logo = pendingLogo,
                                 epgUrl = pendingEpgUrl.ifBlank { epgUrls.firstOrNull().orEmpty() },
+                                catchupType = pendingCatchupType,
+                                catchupDays = pendingCatchupDays,
+                                catchupSource = pendingCatchupSource,
                                 headers = finalHeaders
                             )
                         )
@@ -136,6 +166,9 @@ object M3uParser {
                         pendingTvgId = ""
                         pendingLogo = ""
                         pendingEpgUrl = ""
+                        pendingCatchupType = ""
+                        pendingCatchupDays = 0
+                        pendingCatchupSource = ""
                         pendingHeaders = linkedMapOf()
                     }
                 }
@@ -146,106 +179,6 @@ object M3uParser {
             epgUrls = epgUrls.toList(),
             channels = channels
         )
-    }
-
-    fun parseReader(reader: BufferedReader): List<Channel> {
-        val result = mutableListOf<Channel>()
-        val epgUrls = linkedSetOf<String>()
-        val playlistHeaders = linkedMapOf<String, String>()
-
-        var pendingName: String? = null
-        var pendingGroup = "Общие"
-        var pendingTvgId = ""
-        var pendingLogo = ""
-        var pendingEpgUrl = ""
-        var pendingHeaders = linkedMapOf<String, String>()
-
-        reader.lineSequence().forEach { rawLine ->
-            val line = rawLine.trim().removePrefix("\uFEFF")
-            if (line.isEmpty()) return@forEach
-
-            when {
-                line.startsWith("#EXTM3U", ignoreCase = true) -> {
-                    val attrs = parseAttrs(line.removePrefix("#EXTM3U"))
-                    for ((k, v) in attrs) {
-                        when (k.lowercase()) {
-                            in epgAttrKeys -> if (v.isNotBlank()) {
-                                splitUrls(v).forEach { epgUrls.add(it) }
-                            }
-                            "user-agent" -> if (v.isNotBlank()) {
-                                playlistHeaders["User-Agent"] = v
-                            }
-                        }
-                    }
-                }
-
-                line.startsWith("#EXTINF:", ignoreCase = true) -> {
-                    val attrs = parseAttrs(line)
-                    pendingGroup = attrs["group-title"]?.ifBlank { "Общие" } ?: "Общие"
-                    pendingTvgId = attrs["tvg-id"] ?: ""
-                    pendingLogo = attrs["tvg-logo"] ?: ""
-                    pendingEpgUrl = attrs["url-tvg"]?.ifBlank { attrs["x-tvg-url"] ?: "" }
-                        ?: epgUrls.firstOrNull().orEmpty()
-
-                    val commaIndex = findTitleCommaIndex(line)
-                    pendingName = if (commaIndex >= 0) {
-                        line.substring(commaIndex + 1).trim().ifBlank { "Канал" }
-                    } else {
-                        attrs["tvg-name"]?.ifBlank { "Канал" } ?: "Канал"
-                    }
-
-                    pendingHeaders = linkedMapOf<String, String>().apply {
-                        putAll(playlistHeaders)
-                    }
-                    for ((k, v) in attrs) {
-                        if (k.lowercase() in epgAttrKeys && v.isNotBlank()) {
-                            splitUrls(v).forEach { epgUrls.add(it) }
-                        }
-                    }
-                }
-
-                line.startsWith("#EXTVLCOPT:", ignoreCase = true) -> {
-                    applyVlcOption(line.substringAfter(":", "").trim(), pendingHeaders)
-                }
-
-                line.startsWith("#KODIPROP:", ignoreCase = true) -> {
-                    applyKodiProp(line.substringAfter(":", "").trim(), pendingHeaders)
-                }
-
-                line.startsWith("#") -> Unit
-
-                else -> {
-                    val (cleanUrl, pipeHeaders) = extractPipeHeaders(line)
-                    if (cleanUrl.isBlank()) return@forEach
-
-                    val finalHeaders = linkedMapOf<String, String>().apply {
-                        putAll(pendingHeaders)
-                        putAll(pipeHeaders)
-                    }
-
-                    val name = pendingName ?: cleanUrl.substringAfterLast('/').ifBlank { "Канал" }
-                    result.add(
-                        Channel(
-                            name = name,
-                            url = cleanUrl,
-                            group = pendingGroup,
-                            tvgId = pendingTvgId,
-                            logo = pendingLogo,
-                            epgUrl = pendingEpgUrl.ifBlank { epgUrls.firstOrNull().orEmpty() },
-                            headers = finalHeaders
-                        )
-                    )
-
-                    pendingName = null
-                    pendingGroup = "Общие"
-                    pendingTvgId = ""
-                    pendingLogo = ""
-                    pendingEpgUrl = ""
-                    pendingHeaders = linkedMapOf()
-                }
-            }
-        }
-        return result
     }
 
     private fun parseAttrs(line: String): Map<String, String> {
