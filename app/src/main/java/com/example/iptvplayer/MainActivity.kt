@@ -114,14 +114,19 @@ fun IptvPlayerScreen() {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
+    val prefs = remember { AppPrefs(context) }
 
     val defaultUserAgent = remember {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     }
 
-    var playlistUrl by remember {
-        mutableStateOf("https://iptv-org.github.io/iptv/languages/rus.m3u")
-    }
+    var savedPlaylists by remember { mutableStateOf(prefs.getPlaylists()) }
+    var activePlaylistId by remember { mutableStateOf(prefs.getActivePlaylistId()) }
+    var playlistUrl by remember { mutableStateOf(prefs.getActivePlaylistUrl()) }
+    var customEpgUrl by remember { mutableStateOf(prefs.getCustomEpgUrl()) }
+    var autoEpgUrls by remember { mutableStateOf(prefs.getAutoEpgUrls()) }
+    var effectiveEpgUrls by remember { mutableStateOf(prefs.getEffectiveEpgUrls()) }
+
     var showPlaylistBar by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
 
@@ -147,6 +152,13 @@ fun IptvPlayerScreen() {
                 ch.group.contains(query, ignoreCase = true)
             groupMatch && queryMatch
         }
+    }
+
+    fun refreshEpgSources(discoveredUrls: List<String> = emptyList()) {
+        if (discoveredUrls.isNotEmpty()) {
+            autoEpgUrls = prefs.mergeAutoEpgUrls(discoveredUrls)
+        }
+        effectiveEpgUrls = prefs.getEffectiveEpgUrls()
     }
 
     fun applyFullscreenMode(fullscreen: Boolean) {
@@ -230,6 +242,7 @@ fun IptvPlayerScreen() {
         errorText = null
         currentChannel = channel
         retryCounter = 0
+        prefs.setLastChannelUrl(channel.url)
         applyChannelHeaders(channel)
         val mediaItem = MediaItem.Builder()
             .setUri(channel.url)
@@ -280,18 +293,33 @@ fun IptvPlayerScreen() {
         onDispose { exoPlayer.release() }
     }
 
-    fun loadPlaylist(url: String) {
+    fun loadPlaylist(url: String, saveAsPlaylist: Boolean = false) {
         val clean = url.trim()
         if (clean.isEmpty()) return
         scope.launch {
             isLoading = true
             errorText = null
-            M3uParser.loadFromUrl(clean).fold(
-                onSuccess = { list ->
+            prefs.setActivePlaylistUrl(clean)
+            if (saveAsPlaylist) {
+                savedPlaylists = prefs.addOrSelectPlaylist(clean)
+                activePlaylistId = prefs.getActivePlaylistId()
+            }
+            M3uParser.loadParsedFromUrl(clean).fold(
+                onSuccess = { parsed ->
+                    val list = parsed.channels
                     channels = list
                     selectedGroup = "Все"
-                    if (list.isNotEmpty() && currentChannel == null) {
-                        startMedia(list.first())
+
+                    val discovered = buildList {
+                        addAll(parsed.epgUrls)
+                        list.mapNotNull { it.epgUrl.takeIf(String::isNotBlank) }.forEach { add(it) }
+                    }
+                    refreshEpgSources(discovered)
+
+                    val lastUrl = prefs.getLastChannelUrl()
+                    val targetChannel = list.firstOrNull { it.url == lastUrl } ?: list.firstOrNull()
+                    if (targetChannel != null && (currentChannel == null || list.none { it.url == currentChannel?.url })) {
+                        startMedia(targetChannel)
                     }
                 },
                 onFailure = { err ->
@@ -303,7 +331,8 @@ fun IptvPlayerScreen() {
     }
 
     LaunchedEffect(Unit) {
-        loadPlaylist(playlistUrl)
+        refreshEpgSources()
+        loadPlaylist(playlistUrl, saveAsPlaylist = false)
     }
 
     val listState = rememberLazyListState()
@@ -441,39 +470,77 @@ fun IptvPlayerScreen() {
         }
 
         if (showPlaylistBar) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF1E293B))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = playlistUrl,
-                    onValueChange = { playlistUrl = it },
-                    singleLine = true,
-                    label = { Text("M3U URL") },
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        loadPlaylist(playlistUrl)
-                        showPlaylistBar = false
-                    },
-                    modifier = Modifier
-                        .onFocusChanged { loadBtnFocused = it.isFocused }
-                        .focusable()
-                        .then(
-                            if (loadBtnFocused) {
-                                Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
-                            } else {
-                                Modifier
-                            }
-                        )
-                ) {
-                    Text("Загрузить")
+                if (savedPlaylists.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(savedPlaylists, key = { it.id }) { item ->
+                            val isCurrent = item.url.equals(playlistUrl.trim(), ignoreCase = true) || item.id == activePlaylistId
+                            FilterChip(
+                                selected = isCurrent,
+                                onClick = {
+                                    playlistUrl = item.url
+                                    prefs.setActivePlaylistId(item.id)
+                                    activePlaylistId = item.id
+                                    loadPlaylist(item.url, saveAsPlaylist = false)
+                                    showPlaylistBar = false
+                                },
+                                label = { Text(item.title, maxLines = 1) }
+                            )
+                        }
+                    }
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = playlistUrl,
+                        onValueChange = { playlistUrl = it },
+                        singleLine = true,
+                        label = { Text("M3U URL") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            loadPlaylist(playlistUrl, saveAsPlaylist = true)
+                            showPlaylistBar = false
+                        },
+                        modifier = Modifier
+                            .onFocusChanged { loadBtnFocused = it.isFocused }
+                            .focusable()
+                            .then(
+                                if (loadBtnFocused) {
+                                    Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Text("Загрузить")
+                    }
+                }
+
+                Text(
+                    text = if (customEpgUrl.isNotBlank()) {
+                        "EPG (свой): $customEpgUrl"
+                    } else if (effectiveEpgUrls.isNotEmpty()) {
+                        "EPG (авто): ${effectiveEpgUrls.first()}"
+                    } else {
+                        "EPG: не задан"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
