@@ -1,39 +1,63 @@
 package com.example.iptvplayer
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.annotation.OptIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
@@ -45,64 +69,205 @@ class MainActivity : ComponentActivity() {
                     onSurface = Color(0xFFF8FAFC)
                 )
             ) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    SimpleIptvPlayer()
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFF0F172A)
+                ) {
+                    IptvPlayerScreen()
                 }
             }
         }
     }
 }
 
+private fun Modifier.tvSelectable(
+    isFocused: Boolean,
+    onFocusChange: (Boolean) -> Unit,
+    onActivate: () -> Unit
+): Modifier = this
+    .onFocusChanged { onFocusChange(it.isFocused) }
+    .focusable()
+    .onKeyEvent { event ->
+        if (event.type == KeyEventType.KeyUp &&
+            (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+        ) {
+            onActivate()
+            true
+        } else {
+            false
+        }
+    }
+    .then(
+        if (isFocused) {
+            Modifier.border(
+                width = 2.dp,
+                color = Color(0xFF38BDF8),
+                shape = RoundedCornerShape(10.dp)
+            )
+        } else {
+            Modifier
+        }
+    )
+
 @OptIn(UnstableApi::class)
 @Composable
-fun SimpleIptvPlayer() {
+fun IptvPlayerScreen() {
     val context = LocalContext.current
+    val activity = context as? Activity
     val scope = rememberCoroutineScope()
 
     var playlistUrl by remember {
         mutableStateOf("https://iptv-org.github.io/iptv/languages/rus.m3u")
     }
+    var showPlaylistBar by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var selectedGroup by remember { mutableStateOf("Все") }
+    var searchQuery by remember { mutableStateOf("") }
     var currentChannel by remember { mutableStateOf<Channel?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var retryCounter by remember { mutableIntStateOf(0) }
+
+    val groups = remember(channels) {
+        val dynamic = channels.map { it.group.ifBlank { "Общие" } }.distinct()
+        listOf("Все") + dynamic
+    }
+
+    val filteredChannels = remember(channels, selectedGroup, searchQuery) {
+        channels.filter { ch ->
+            val groupMatch = selectedGroup == "Все" || ch.group.equals(selectedGroup, ignoreCase = true)
+            val query = searchQuery.trim()
+            val queryMatch = query.isEmpty() ||
+                ch.name.contains(query, ignoreCase = true) ||
+                ch.group.contains(query, ignoreCase = true)
+            groupMatch && queryMatch
+        }
+    }
+
+    fun applyFullscreenMode(fullscreen: Boolean) {
+        activity?.let { act ->
+            val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+            if (fullscreen) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    DisposableEffect(isFullscreen) {
+        applyFullscreenMode(isFullscreen)
+        onDispose {
+            if (isFullscreen) {
+                applyFullscreenMode(false)
+            }
+        }
+    }
+
+    BackHandler(enabled = isFullscreen || showPlaylistBar) {
+        when {
+            isFullscreen -> isFullscreen = false
+            showPlaylistBar -> showPlaylistBar = false
+        }
+    }
 
     val httpFactory = remember {
         DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            .setUserAgent(
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(25000)
             .setAllowCrossProtocolRedirects(true)
+    }
+
+    val loadControl = remember {
+        DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                8000,
+                30000,
+                1500,
+                3000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
+
+    val renderersFactory = remember {
+        DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
     }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context)
+            .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setLoadControl(loadControl)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 playWhenReady = true
-                addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) {
-                        errorText = "Ошибка потока: ${error.errorCodeName}"
-                    }
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+    }
 
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_READY) {
-                            errorText = null
+    fun startMedia(channel: Channel) {
+        errorText = null
+        currentChannel = channel
+        retryCounter = 0
+        val mediaItem = MediaItem.Builder()
+            .setUri(channel.url)
+            .setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setMaxPlaybackSpeed(1.03f)
+                    .setMinPlaybackSpeed(0.97f)
+                    .build()
+            )
+            .build()
+        exoPlayer.setMediaItem(mediaItem)
+        exoPlayer.prepare()
+        exoPlayer.play()
+    }
+
+    LaunchedEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    errorText = null
+                    retryCounter = 0
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val active = currentChannel ?: return
+                if (retryCounter < 4) {
+                    retryCounter += 1
+                    errorText = "Сбой потока, переподключение ($retryCounter/4)..."
+                    scope.launch {
+                        delay(700L * retryCounter)
+                        if (currentChannel?.url == active.url) {
+                            exoPlayer.setMediaItem(MediaItem.fromUri(active.url))
+                            exoPlayer.prepare()
+                            exoPlayer.play()
                         }
                     }
-                })
+                } else {
+                    errorText = "Поток недоступен (${error.errorCodeName})"
+                }
             }
+        }
+        exoPlayer.addListener(listener)
     }
 
     DisposableEffect(Unit) {
         onDispose { exoPlayer.release() }
-    }
-
-    fun playChannel(channel: Channel) {
-        errorText = null
-        currentChannel = channel
-        exoPlayer.setMediaItem(MediaItem.fromUri(channel.url))
-        exoPlayer.prepare()
-        exoPlayer.play()
     }
 
     fun loadPlaylist(url: String) {
@@ -114,12 +279,13 @@ fun SimpleIptvPlayer() {
             M3uParser.loadFromUrl(clean).fold(
                 onSuccess = { list ->
                     channels = list
+                    selectedGroup = "Все"
                     if (list.isNotEmpty() && currentChannel == null) {
-                        playChannel(list.first())
+                        startMedia(list.first())
                     }
                 },
                 onFailure = { err ->
-                    errorText = "Не удалось загрузить плейлист: ${err.localizedMessage}"
+                    errorText = "Ошибка плейлиста: ${err.localizedMessage ?: "нет связи"}"
                 }
             )
             isLoading = false
@@ -130,10 +296,66 @@ fun SimpleIptvPlayer() {
         loadPlaylist(playlistUrl)
     }
 
+    val listState = rememberLazyListState()
+    var focusedIndex by remember { mutableIntStateOf(-1) }
+    var playlistBtnFocused by remember { mutableStateOf(false) }
+    var fullscreenBtnFocused by remember { mutableStateOf(false) }
+    var loadBtnFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(focusedIndex) {
+        if (focusedIndex in filteredChannels.indices) {
+            listState.animateScrollToItem(focusedIndex)
+        }
+    }
+
+    if (isFullscreen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = true
+                        setShowNextButton(false)
+                        setShowPreviousButton(false)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            Surface(
+                color = Color(0xCC0F172A),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .tvSelectable(
+                        isFocused = fullscreenBtnFocused,
+                        onFocusChange = { fullscreenBtnFocused = it },
+                        onActivate = { isFullscreen = false }
+                    )
+                    .clickable { isFullscreen = false }
+            ) {
+                Text(
+                    text = "Свернуть",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0F172A))
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Box(
             modifier = Modifier
@@ -147,12 +369,34 @@ fun SimpleIptvPlayer() {
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = true
+                        setShowNextButton(false)
+                        setShowPreviousButton(false)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
             if (currentChannel == null) {
-                Text("Выберите канал", color = Color.Gray)
+                Text("Выберите канал", color = Color(0xFF94A3B8))
+            }
+            Surface(
+                color = Color(0xCC0F172A),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .tvSelectable(
+                        isFocused = fullscreenBtnFocused,
+                        onFocusChange = { fullscreenBtnFocused = it },
+                        onActivate = { isFullscreen = true }
+                    )
+                    .clickable { isFullscreen = true }
+            ) {
+                Text(
+                    text = "Полный экран",
+                    color = Color(0xFF38BDF8),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                )
             }
         }
 
@@ -160,29 +404,93 @@ fun SimpleIptvPlayer() {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E293B))
-                .padding(10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            OutlinedTextField(
-                value = playlistUrl,
-                onValueChange = { playlistUrl = it },
-                singleLine = true,
-                label = { Text("M3U URL") },
+            Text(
+                text = currentChannel?.name ?: "Нет активного канала",
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Button(onClick = { loadPlaylist(playlistUrl) }) {
-                Text("Загрузить")
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = { showPlaylistBar = !showPlaylistBar },
+                border = BorderStroke(
+                    1.dp,
+                    if (playlistBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
+                ),
+                modifier = Modifier
+                    .onFocusChanged { playlistBtnFocused = it.isFocused }
+                    .focusable()
+            ) {
+                Text(if (showPlaylistBar) "Скрыть URL" else "Плейлист")
             }
         }
 
-        Text(
-            text = currentChannel?.name ?: "Нет активного канала",
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        if (showPlaylistBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF1E293B))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = playlistUrl,
+                    onValueChange = { playlistUrl = it },
+                    singleLine = true,
+                    label = { Text("M3U URL") },
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        loadPlaylist(playlistUrl)
+                        showPlaylistBar = false
+                    },
+                    modifier = Modifier
+                        .onFocusChanged { loadBtnFocused = it.isFocused }
+                        .focusable()
+                        .then(
+                            if (loadBtnFocused) {
+                                Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    Text("Загрузить")
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            singleLine = true,
+            placeholder = { Text("Поиск канала...") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
         )
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(bottom = 6.dp)
+        ) {
+            items(groups) { group ->
+                val active = group == selectedGroup
+                FilterChip(
+                    selected = active,
+                    onClick = { selectedGroup = group },
+                    label = { Text(group, maxLines = 1) }
+                )
+            }
+        }
 
         if (errorText != null) {
             Text(
@@ -202,21 +510,36 @@ fun SimpleIptvPlayer() {
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(12.dp),
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(channels) { channel ->
+                itemsIndexed(filteredChannels, key = { idx, ch -> "${ch.url}#$idx" }) { index, channel ->
                     val selected = channel == currentChannel
+                    val focused = index == focusedIndex
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (selected) Color(0xFF0284C7).copy(alpha = 0.25f)
-                                else Color(0xFF1E293B)
+                                when {
+                                    selected -> Color(0xFF0284C7).copy(alpha = 0.28f)
+                                    focused -> Color(0xFF334155)
+                                    else -> Color(0xFF1E293B)
+                                }
                             )
-                            .clickable { playChannel(channel) }
+                            .tvSelectable(
+                                isFocused = focused,
+                                onFocusChange = { isNowFocused ->
+                                    if (isNowFocused) focusedIndex = index
+                                },
+                                onActivate = { startMedia(channel) }
+                            )
+                            .clickable {
+                                focusedIndex = index
+                                startMedia(channel)
+                            }
                             .padding(12.dp)
                     ) {
                         Text(
