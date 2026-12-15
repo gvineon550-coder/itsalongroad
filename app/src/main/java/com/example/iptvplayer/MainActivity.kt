@@ -131,6 +131,9 @@ fun IptvPlayerScreen() {
 
     var showPlaylistBar by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var showOverlayEpg by remember { mutableStateOf(false) }
+    var scheduleChannel by remember { mutableStateOf<Channel?>(null) }
+    var archiveLabel by remember { mutableStateOf<String?>(null) }
 
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var selectedGroup by remember { mutableStateOf("Все") }
@@ -209,8 +212,10 @@ fun IptvPlayerScreen() {
         }
     }
 
-    BackHandler(enabled = isFullscreen || showPlaylistBar) {
+    BackHandler(enabled = scheduleChannel != null || showOverlayEpg || isFullscreen || showPlaylistBar) {
         when {
+            scheduleChannel != null -> scheduleChannel = null
+            showOverlayEpg -> showOverlayEpg = false
             isFullscreen -> isFullscreen = false
             showPlaylistBar -> showPlaylistBar = false
         }
@@ -226,12 +231,7 @@ fun IptvPlayerScreen() {
 
     val loadControl = remember {
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                8000,
-                30000,
-                1500,
-                3000
-            )
+            .setBufferDurationsMs(8000, 30000, 1500, 3000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -262,14 +262,20 @@ fun IptvPlayerScreen() {
         httpFactory.setDefaultRequestProperties(extraHeaders)
     }
 
-    fun startMedia(channel: Channel) {
+    fun startMedia(
+        channel: Channel,
+        customStreamUrl: String? = null,
+        customArchiveTitle: String? = null
+    ) {
         errorText = null
         currentChannel = channel
+        archiveLabel = customArchiveTitle
         retryCounter = 0
         prefs.setLastChannelUrl(channel.url)
         applyChannelHeaders(channel)
+        val targetUri = customStreamUrl ?: channel.url
         val mediaItem = MediaItem.Builder()
-            .setUri(channel.url)
+            .setUri(targetUri)
             .setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
                     .setMaxPlaybackSpeed(1.03f)
@@ -367,12 +373,111 @@ fun IptvPlayerScreen() {
     var focusedIndex by remember { mutableIntStateOf(-1) }
     var playlistBtnFocused by remember { mutableStateOf(false) }
     var fullscreenBtnFocused by remember { mutableStateOf(false) }
+    var overlayEpgBtnFocused by remember { mutableStateOf(false) }
     var loadBtnFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusedIndex) {
         if (focusedIndex in filteredChannels.indices) {
             listState.animateScrollToItem(focusedIndex)
         }
+    }
+
+    if (scheduleChannel != null) {
+        val targetCh = scheduleChannel!!
+        val scheduleList = remember(targetCh, epgVersion) {
+            EpgRepository.getChannelSchedule(targetCh)
+        }
+        val canCatchup = remember(targetCh) {
+            EpgRepository.hasCatchup(targetCh)
+        }
+        AlertDialog(
+            onDismissRequest = { scheduleChannel = null },
+            containerColor = Color(0xFF1E293B),
+            title = {
+                Column {
+                    Text(targetCh.name, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (canCatchup) {
+                            "Архив доступен для прошедших передач"
+                        } else {
+                            "Телепрограмма канала"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            },
+            text = {
+                if (scheduleList.isEmpty()) {
+                    Text("Программа передач для этого канала не найдена.", color = Color(0xFF94A3B8))
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.heightIn(max = 360.dp)
+                    ) {
+                        items(scheduleList) { prog ->
+                            val catchupUrl = if (prog.isPast) {
+                                EpgRepository.buildCatchupUrl(targetCh, prog)
+                            } else {
+                                null
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        when {
+                                            prog.isCurrent -> Color(0xFF0284C7).copy(alpha = 0.25f)
+                                            catchupUrl != null -> Color(0xFF0F172A)
+                                            else -> Color(0xFF0F172A).copy(alpha = 0.6f)
+                                        }
+                                    )
+                                    .clickable(enabled = catchupUrl != null) {
+                                        if (catchupUrl != null) {
+                                            scheduleChannel = null
+                                            showOverlayEpg = false
+                                            startMedia(
+                                                channel = targetCh,
+                                                customStreamUrl = catchupUrl,
+                                                customArchiveTitle = "Архив: ${prog.title}"
+                                            )
+                                        }
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = EpgRepository.formatHm(prog.startMillis),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (prog.isCurrent) Color(0xFF38BDF8) else Color(0xFF94A3B8)
+                                )
+                                Text(
+                                    text = prog.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = if (prog.isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (catchupUrl != null) {
+                                    Text(
+                                        text = "Архив",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF38BDF8)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { scheduleChannel = null }) {
+                    Text("Закрыть")
+                }
+            }
+        )
     }
 
     if (isFullscreen) {
@@ -389,29 +494,126 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
+                        setShowTimeBar(false)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            Surface(
-                color = Color(0xCC0F172A),
-                shape = RoundedCornerShape(8.dp),
+
+            if (showOverlayEpg) {
+                Surface(
+                    color = Color(0xE60F172A),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(16.dp)
+                        .fillMaxWidth(0.75f)
+                        .clickable {
+                            currentChannel?.let { scheduleChannel = it }
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = currentChannel?.name ?: "Канал",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (archiveLabel != null) {
+                            Text(
+                                text = archiveLabel!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                        if (activeEpgNow != null) {
+                            val nowLine = if (activeEpgNow.currentTitle != null) {
+                                "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                            } else {
+                                "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                            }
+                            Text(
+                                text = nowLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            activeEpgNow.nextTitle?.let { next ->
+                                if (activeEpgNow.currentTitle != null) {
+                                    Text(
+                                        text = "Далее: $next",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFCBD5E1),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "EPG не загружен",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Text(
+                            text = "Нажмите для расписания и архива",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
-                    .tvSelectable(
-                        isFocused = fullscreenBtnFocused,
-                        onFocusChange = { fullscreenBtnFocused = it },
-                        onActivate = { isFullscreen = false }
-                    )
-                    .clickable { isFullscreen = false }
             ) {
-                Text(
-                    text = "Свернуть",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                Surface(
+                    color = Color(0xCC0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .tvSelectable(
+                            isFocused = overlayEpgBtnFocused,
+                            onFocusChange = { overlayEpgBtnFocused = it },
+                            onActivate = { showOverlayEpg = !showOverlayEpg }
+                        )
+                        .clickable { showOverlayEpg = !showOverlayEpg }
+                ) {
+                    Text(
+                        text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
+                        color = Color(0xFF38BDF8),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+
+                Surface(
+                    color = Color(0xCC0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .tvSelectable(
+                            isFocused = fullscreenBtnFocused,
+                            onFocusChange = { fullscreenBtnFocused = it },
+                            onActivate = { isFullscreen = false }
+                        )
+                        .clickable { isFullscreen = false }
+                ) {
+                    Text(
+                        text = "Свернуть",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
         return
@@ -438,6 +640,7 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
+                        setShowTimeBar(false)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -445,25 +648,109 @@ fun IptvPlayerScreen() {
             if (currentChannel == null) {
                 Text("Выберите канал", color = Color(0xFF94A3B8))
             }
-            Surface(
-                color = Color(0xCC0F172A),
-                shape = RoundedCornerShape(8.dp),
+
+            if (showOverlayEpg && currentChannel != null) {
+                Surface(
+                    color = Color(0xE60F172A),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .fillMaxWidth(0.78f)
+                        .clickable { scheduleChannel = currentChannel }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (archiveLabel != null) {
+                            Text(
+                                text = archiveLabel!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (activeEpgNow != null) {
+                            Text(
+                                text = if (activeEpgNow.currentTitle != null) {
+                                    "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                                } else {
+                                    "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            activeEpgNow.nextTitle?.let { next ->
+                                if (activeEpgNow.currentTitle != null) {
+                                    Text(
+                                        text = "Далее: $next",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFCBD5E1),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Нажмите для расписания и архива",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF94A3B8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
-                    .tvSelectable(
-                        isFocused = fullscreenBtnFocused,
-                        onFocusChange = { fullscreenBtnFocused = it },
-                        onActivate = { isFullscreen = true }
-                    )
-                    .clickable { isFullscreen = true }
             ) {
-                Text(
-                    text = "Полный экран",
-                    color = Color(0xFF38BDF8),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                )
+                Surface(
+                    color = Color(0xCC0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .tvSelectable(
+                            isFocused = overlayEpgBtnFocused,
+                            onFocusChange = { overlayEpgBtnFocused = it },
+                            onActivate = { showOverlayEpg = !showOverlayEpg }
+                        )
+                        .clickable { showOverlayEpg = !showOverlayEpg }
+                ) {
+                    Text(
+                        text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
+                        color = Color(0xFF38BDF8),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
+
+                Surface(
+                    color = Color(0xCC0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .tvSelectable(
+                            isFocused = fullscreenBtnFocused,
+                            onFocusChange = { fullscreenBtnFocused = it },
+                            onActivate = { isFullscreen = true }
+                        )
+                        .clickable { isFullscreen = true }
+                ) {
+                    Text(
+                        text = "Полный экран",
+                        color = Color(0xFF38BDF8),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
 
@@ -471,8 +758,11 @@ fun IptvPlayerScreen() {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF1E293B))
+                .clickable(enabled = currentChannel != null) {
+                    scheduleChannel = currentChannel
+                }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -501,34 +791,32 @@ fun IptvPlayerScreen() {
                 }
             }
 
-            if (activeEpgNow != null) {
-                val label = if (activeEpgNow.currentTitle != null) {
-                    "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
-                } else {
-                    "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
-                }
+            if (archiveLabel != null) {
                 Text(
-                    text = label,
+                    text = archiveLabel!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF38BDF8),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (activeEpgNow != null) {
+                Text(
+                    text = if (activeEpgNow.currentTitle != null) {
+                        "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                    } else {
+                        "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF38BDF8),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (activeEpgNow.currentTitle != null) {
-                    LinearProgressIndicator(
-                        progress = { activeEpgNow.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = Color(0xFF38BDF8),
-                        trackColor = Color(0xFF334155)
-                    )
-                }
                 activeEpgNow.nextTitle?.let { next ->
                     if (activeEpgNow.currentTitle != null) {
                         Text(
-                            text = "Далее: $next",
+                            text = "Далее: $next • Нажмите для расписания",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF94A3B8),
                             maxLines = 1,
