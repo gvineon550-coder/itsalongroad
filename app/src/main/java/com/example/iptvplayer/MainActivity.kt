@@ -62,6 +62,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -182,12 +183,20 @@ fun IptvPlayerScreen() {
     var epgVersion by remember { mutableIntStateOf(0) }
     var epgStatus by remember { mutableStateOf<String?>(null) }
 
+    var otaManifestUrl by remember { mutableStateOf(prefs.getOtaManifestUrl()) }
+    var otaStatus by remember { mutableStateOf<String?>(null) }
+    var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    var otaDownloading by remember { mutableStateOf(false) }
+    var otaProgress by remember { mutableIntStateOf(0) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showPlayerControls by remember { mutableStateOf(false) }
     var revealControllerTick by remember { mutableIntStateOf(0) }
     var showOverlayEpg by remember { mutableStateOf(false) }
+    var showOverlayChannelList by remember { mutableStateOf(false) }
     var uiActivityTick by remember { mutableIntStateOf(0) }
     var scheduleChannel by remember { mutableStateOf<Channel?>(null) }
     var archiveLabel by remember { mutableStateOf<String?>(null) }
@@ -210,6 +219,7 @@ fun IptvPlayerScreen() {
     var retryCounter by remember { mutableIntStateOf(0) }
 
     val overlayEpgFocusRequester = remember { FocusRequester() }
+    val overlayChannelFocusRequester = remember { FocusRequester() }
     val settingsBtnFocusRequester = remember { FocusRequester() }
     val firstChannelFocusRequester = remember { FocusRequester() }
 
@@ -228,18 +238,100 @@ fun IptvPlayerScreen() {
         uiActivityTick += 1
     }
 
-    LaunchedEffect(showPlayerControls, showOverlayEpg, uiActivityTick) {
-        if (showPlayerControls || showOverlayEpg) {
-            delay(3500L)
+    LaunchedEffect(showPlayerControls, showOverlayEpg, showOverlayChannelList, uiActivityTick) {
+        if (showPlayerControls || showOverlayEpg || showOverlayChannelList) {
+            delay(4500L)
             showPlayerControls = false
             showOverlayEpg = false
+            showOverlayChannelList = false
         }
     }
 
-    LaunchedEffect(showPlayerControls, isFullscreen) {
-        if (showPlayerControls) {
+    LaunchedEffect(showPlayerControls, showOverlayChannelList, isFullscreen) {
+        if (showOverlayChannelList) {
+            delay(60L)
+            runCatching { overlayChannelFocusRequester.requestFocus() }
+        } else if (showPlayerControls) {
             delay(50L)
             runCatching { overlayEpgFocusRequester.requestFocus() }
+        }
+    }
+
+    fun launchDownloadedOrPromptPermission(apk: File) {
+        if (activity != null && !OtaUpdater.canRequestPackageInstalls(context)) {
+            downloadedApkFile = apk
+            otaStatus = "Разрешите установку из неизвестных источников для этого приложения"
+            OtaUpdater.openUnknownSourcesSettings(activity)
+            return
+        }
+        OtaUpdater.installApk(context, apk).fold(
+            onSuccess = {
+                otaStatus = "Запущен установщик APK"
+                AppLog.log("OTA", "Запущен установщик: ${apk.absolutePath}")
+            },
+            onFailure = { err ->
+                otaStatus = "Ошибка запуска установщика: ${err.localizedMessage}"
+                AppLog.log("OTA", "Ошибка установки APK: ${err.localizedMessage}")
+            }
+        )
+    }
+
+    fun checkOtaNow(manifest: String) {
+        val clean = manifest.trim()
+        prefs.setOtaManifestUrl(clean)
+        otaManifestUrl = clean
+        if (clean.isEmpty()) {
+            otaStatus = "OTA: укажите ссылку на version.json"
+            return
+        }
+        scope.launch {
+            otaStatus = "OTA: проверка обновлений..."
+            otaRelease = null
+            downloadedApkFile = null
+            val curCode = OtaUpdater.currentVersionCode(context)
+            OtaUpdater.checkUpdate(clean).fold(
+                onSuccess = { info ->
+                    if (info == null) {
+                        otaStatus = "OTA: некорректный манифест"
+                    } else if (info.versionCode > curCode) {
+                        otaRelease = info
+                        otaStatus = "Доступна версия ${info.versionName} (${info.versionCode}), текущая: $curCode"
+                        AppLog.log("OTA", "Найдено обновление: ${info.versionName} (${info.versionCode}) -> ${info.apkUrl}")
+                    } else {
+                        otaStatus = "Установлена актуальная версия ($curCode)"
+                        AppLog.log("OTA", "Обновлений нет: сервер=${info.versionCode}, текущая=$curCode")
+                    }
+                },
+                onFailure = { err ->
+                    otaStatus = "OTA ошибка: ${err.localizedMessage ?: "нет связи"}"
+                    AppLog.log("OTA", "Ошибка проверки OTA: ${err.localizedMessage}")
+                }
+            )
+        }
+    }
+
+    fun downloadAndInstallOta(release: OtaReleaseInfo) {
+        if (otaDownloading) return
+        scope.launch {
+            otaDownloading = true
+            otaProgress = 0
+            otaStatus = "OTA: скачивание APK (0%)..."
+            OtaUpdater.downloadApk(context, release.apkUrl) { pct ->
+                otaProgress = pct
+                otaStatus = "OTA: скачивание APK ($pct%)..."
+            }.fold(
+                onSuccess = { file ->
+                    otaDownloading = false
+                    otaProgress = 100
+                    downloadedApkFile = file
+                    launchDownloadedOrPromptPermission(file)
+                },
+                onFailure = { err ->
+                    otaDownloading = false
+                    otaStatus = "Ошибка скачивания APK: ${err.localizedMessage ?: "сбой"}"
+                    AppLog.log("OTA", "Ошибка скачивания APK: ${err.localizedMessage}")
+                }
+            )
         }
     }
 
@@ -368,13 +460,20 @@ fun IptvPlayerScreen() {
     }
 
     val hasOverlayOrSubscreen =
-        showDiagnosticsDialog || scheduleChannel != null || showOverlayEpg || showPlayerControls || isFullscreen || showSettingsScreen
+        showDiagnosticsDialog ||
+            scheduleChannel != null ||
+            showOverlayChannelList ||
+            showOverlayEpg ||
+            showPlayerControls ||
+            isFullscreen ||
+            showSettingsScreen
 
     BackHandler(enabled = hasOverlayOrSubscreen) {
         exitHintVisible = false
         when {
             showDiagnosticsDialog -> showDiagnosticsDialog = false
             scheduleChannel != null -> scheduleChannel = null
+            showOverlayChannelList -> showOverlayChannelList = false
             showOverlayEpg -> showOverlayEpg = false
             showPlayerControls -> showPlayerControls = false
             isFullscreen -> isFullscreen = false
@@ -413,6 +512,7 @@ fun IptvPlayerScreen() {
         isArchiveMode = customStreamUrl != null
         showPlayerControls = false
         showOverlayEpg = false
+        showOverlayChannelList = false
         retryCounter = 0
         if (!isArchiveMode) {
             prefs.setLastChannelUrl(channel.url)
@@ -450,6 +550,18 @@ fun IptvPlayerScreen() {
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
         exoPlayer.play()
+    }
+
+    fun stepChannelBy(delta: Int) {
+        val list = filteredChannels.ifEmpty { channels }
+        if (list.isEmpty()) return
+        val currentIdx = list.indexOfFirst { it.url == currentChannel?.url }
+        val nextIdx = if (currentIdx < 0) {
+            0
+        } else {
+            (currentIdx + delta).mod(list.size)
+        }
+        startMedia(list[nextIdx])
     }
 
     fun seekArchiveBy(deltaMs: Long) {
@@ -613,6 +725,9 @@ fun IptvPlayerScreen() {
         } else {
             syncEpg(force = false)
         }
+        if (otaManifestUrl.isNotBlank()) {
+            checkOtaNow(otaManifestUrl)
+        }
     }
 
     val activeEpgNow = remember(currentChannel, epgVersion) {
@@ -622,6 +737,7 @@ fun IptvPlayerScreen() {
     val listState = rememberLazyListState()
     var focusedIndex by remember { mutableIntStateOf(-1) }
     var settingsBtnFocused by remember { mutableStateOf(false) }
+    var scheduleCardFocused by remember { mutableStateOf(false) }
     var fullscreenBtnFocused by remember { mutableStateOf(false) }
     var overlayEpgBtnFocused by remember { mutableStateOf(false) }
 
@@ -797,6 +913,12 @@ fun IptvPlayerScreen() {
             autoEpgUrls = autoEpgUrls,
             effectiveEpgUrls = effectiveEpgUrls,
             epgStatus = epgStatus,
+            otaManifestUrl = otaManifestUrl,
+            otaStatus = otaStatus,
+            otaRelease = otaRelease,
+            otaDownloading = otaDownloading,
+            otaProgress = otaProgress,
+            downloadedApkFile = downloadedApkFile,
             onBack = { showSettingsScreen = false },
             onExitApp = { exitApplication("кнопка Выход") },
             onOpenDiagnostics = { showDiagnosticsDialog = true },
@@ -839,12 +961,16 @@ fun IptvPlayerScreen() {
                 prefs.setCustomEpgUrl(epgInput.trim())
                 customEpgUrl = prefs.getCustomEpgUrl()
                 syncEpg(force = forceReload)
-            }
+            },
+            onCheckOta = { url -> checkOtaNow(url) },
+            onDownloadAndInstallOta = { rel -> downloadAndInstallOta(rel) },
+            onInstallDownloadedApk = { file -> launchDownloadedOrPromptPermission(file) }
         )
         return
     }
 
     if (isFullscreen) {
+        val overlayList = filteredChannels.ifEmpty { channels }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -854,14 +980,41 @@ fun IptvPlayerScreen() {
                     if (event.type == KeyEventType.KeyUp) {
                         when {
                             event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter -> {
-                                bumpPlayerUi(!showPlayerControls)
+                                if (!showOverlayChannelList) {
+                                    bumpPlayerUi(!showPlayerControls)
+                                }
                                 true
                             }
-                            isArchiveMode && (event.key == Key.DirectionLeft || event.key == Key.MediaRewind || event.key == Key.MediaPrevious) -> {
+                            event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
+                                if (!showOverlayChannelList && overlayList.isNotEmpty()) {
+                                    showOverlayChannelList = true
+                                    uiActivityTick += 1
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            event.key == Key.DirectionLeft -> {
+                                if (!showOverlayChannelList) {
+                                    if (isArchiveMode) seekArchiveBy(-15_000L) else stepChannelBy(-1)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            event.key == Key.DirectionRight -> {
+                                if (!showOverlayChannelList) {
+                                    if (isArchiveMode) seekArchiveBy(30_000L) else stepChannelBy(1)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            isArchiveMode && (event.key == Key.MediaRewind || event.key == Key.MediaPrevious) -> {
                                 seekArchiveBy(-15_000L)
                                 true
                             }
-                            isArchiveMode && (event.key == Key.DirectionRight || event.key == Key.MediaFastForward || event.key == Key.MediaNext) -> {
+                            isArchiveMode && (event.key == Key.MediaFastForward || event.key == Key.MediaNext) -> {
                                 seekArchiveBy(30_000L)
                                 true
                             }
@@ -874,7 +1027,12 @@ fun IptvPlayerScreen() {
                 .clickable {
                     val nextState = !showPlayerControls
                     showPlayerControls = nextState
-                    if (nextState) revealControllerTick += 1 else showOverlayEpg = false
+                    if (nextState) {
+                        revealControllerTick += 1
+                    } else {
+                        showOverlayEpg = false
+                        showOverlayChannelList = false
+                    }
                     uiActivityTick += 1
                 },
             contentAlignment = Alignment.Center
@@ -903,6 +1061,76 @@ fun IptvPlayerScreen() {
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            if (showOverlayChannelList && overlayList.isNotEmpty()) {
+                Surface(
+                    color = Color(0xF00F172A),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(16.dp)
+                        .fillMaxWidth(0.38f)
+                        .fillMaxHeight(0.82f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Каналы (Назад — закрыть)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF38BDF8),
+                            fontWeight = FontWeight.Bold
+                        )
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(overlayList, key = { idx, ch -> "ov_${ch.url}#$idx" }) { idx, ch ->
+                                var ovFocused by remember(ch.url, idx) { mutableStateOf(false) }
+                                val isCurrent = ch.url == currentChannel?.url
+                                val mod = if (idx == 0) {
+                                    Modifier.focusRequester(overlayChannelFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(mod)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            when {
+                                                isCurrent -> Color(0xFF0284C7).copy(alpha = 0.30f)
+                                                ovFocused -> Color(0xFF334155)
+                                                else -> Color(0xFF1E293B)
+                                            }
+                                        )
+                                        .tvSelectable(
+                                            isFocused = ovFocused,
+                                            onFocusChange = { ovFocused = it },
+                                            onActivate = { startMedia(ch) },
+                                            borderRadiusDp = 8
+                                        )
+                                        .clickable { startMedia(ch) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = ch.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if (showOverlayEpg && currentChannel != null) {
                 Surface(
@@ -1020,6 +1248,7 @@ fun IptvPlayerScreen() {
                                 onActivate = {
                                     showPlayerControls = false
                                     showOverlayEpg = false
+                                    showOverlayChannelList = false
                                     isFullscreen = false
                                 },
                                 borderRadiusDp = 8
@@ -1027,6 +1256,7 @@ fun IptvPlayerScreen() {
                             .clickable {
                                 showPlayerControls = false
                                 showOverlayEpg = false
+                                showOverlayChannelList = false
                                 isFullscreen = false
                             }
                     ) {
@@ -1051,13 +1281,21 @@ fun IptvPlayerScreen() {
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyUp && isArchiveMode && searchQuery.isBlank()) {
-                    when (event.key) {
-                        Key.MediaRewind, Key.MediaPrevious -> {
+                if (event.type == KeyEventType.KeyUp) {
+                    when {
+                        !isArchiveMode && event.key == Key.DirectionLeft && searchQuery.isBlank() -> {
+                            stepChannelBy(-1)
+                            true
+                        }
+                        !isArchiveMode && event.key == Key.DirectionRight && searchQuery.isBlank() -> {
+                            stepChannelBy(1)
+                            true
+                        }
+                        isArchiveMode && searchQuery.isBlank() && (event.key == Key.MediaRewind || event.key == Key.MediaPrevious) -> {
                             seekArchiveBy(-15_000L)
                             true
                         }
-                        Key.MediaFastForward, Key.MediaNext -> {
+                        isArchiveMode && searchQuery.isBlank() && (event.key == Key.MediaFastForward || event.key == Key.MediaNext) -> {
                             seekArchiveBy(30_000L)
                             true
                         }
@@ -1072,7 +1310,6 @@ fun IptvPlayerScreen() {
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Левая колонка: плеер + активный канал / EPG + кнопка Настройки
             Column(
                 modifier = Modifier
                     .weight(0.56f)
@@ -1254,12 +1491,8 @@ fun IptvPlayerScreen() {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF1E293B))
-                        .clickable(enabled = currentChannel != null) {
-                            bumpPlayerUi(true)
-                            scheduleChannel = currentChannel
-                        }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1294,52 +1527,92 @@ fun IptvPlayerScreen() {
                         }
                     }
 
-                    if (archiveLabel != null) {
-                        Text(
-                            text = archiveLabel!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF38BDF8),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (activeEpgNow != null) {
-                        Text(
-                            text = if (activeEpgNow.currentTitle != null) {
-                                "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
-                            } else {
-                                "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF38BDF8),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        activeEpgNow.nextTitle?.let { next ->
-                            if (activeEpgNow.currentTitle != null) {
-                                Text(
-                                    text = "Далее: $next • Нажмите для расписания",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0F172A).copy(alpha = 0.55f))
+                            .onFocusChanged { scheduleCardFocused = it.isFocused }
+                            .focusable(enabled = currentChannel != null)
+                            .onKeyEvent { event ->
+                                if (currentChannel != null && event.type == KeyEventType.KeyUp &&
+                                    (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+                                ) {
+                                    bumpPlayerUi(true)
+                                    scheduleChannel = currentChannel
+                                    true
+                                } else {
+                                    false
+                                }
                             }
+                            .then(
+                                if (scheduleCardFocused) {
+                                    Modifier.border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable(enabled = currentChannel != null) {
+                                bumpPlayerUi(true)
+                                scheduleChannel = currentChannel
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (archiveLabel != null) {
+                            Text(
+                                text = archiveLabel!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                    } else if (errorText != null) {
-                        Text(
-                            text = errorText!!,
-                            color = Color(0xFFF87171),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+
+                        if (activeEpgNow != null) {
+                            Text(
+                                text = if (activeEpgNow.currentTitle != null) {
+                                    "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                                } else {
+                                    "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            activeEpgNow.nextTitle?.let { next ->
+                                if (activeEpgNow.currentTitle != null) {
+                                    Text(
+                                        text = "Далее: $next • Нажмите для расписания",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        } else if (errorText != null) {
+                            Text(
+                                text = errorText!!,
+                                color = Color(0xFFF87171),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = if (currentChannel != null) "Расписание канала (OK)" else "Программа передач недоступна",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF94A3B8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
 
-            // Правая колонка: поиск, группы и список каналов
             Column(
                 modifier = Modifier
                     .weight(0.44f)
@@ -1624,6 +1897,12 @@ private fun SettingsScreen(
     autoEpgUrls: List<String>,
     effectiveEpgUrls: List<String>,
     epgStatus: String?,
+    otaManifestUrl: String,
+    otaStatus: String?,
+    otaRelease: OtaReleaseInfo?,
+    otaDownloading: Boolean,
+    otaProgress: Int,
+    downloadedApkFile: File?,
     onBack: () -> Unit,
     onExitApp: () -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -1631,17 +1910,25 @@ private fun SettingsScreen(
     onTogglePlaylistEpg: (SavedPlaylist, Boolean) -> Unit,
     onAddAndLoadPlaylist: (title: String, url: String, epgEnabled: Boolean) -> Unit,
     onDeletePlaylist: (id: String) -> Unit,
-    onSaveEpg: (epgUrl: String, forceReload: Boolean) -> Unit
+    onSaveEpg: (epgUrl: String, forceReload: Boolean) -> Unit,
+    onCheckOta: (manifestUrl: String) -> Unit,
+    onDownloadAndInstallOta: (OtaReleaseInfo) -> Unit,
+    onInstallDownloadedApk: (File) -> Unit
 ) {
+    val context = LocalContext.current
     var newTitle by remember { mutableStateOf("") }
     var newUrl by remember(activePlaylistUrl) { mutableStateOf(activePlaylistUrl) }
     var newPlaylistEpgEnabled by remember { mutableStateOf(true) }
     var epgInput by remember(customEpgUrl) { mutableStateOf(customEpgUrl) }
+    var otaInput by remember(otaManifestUrl) { mutableStateOf(otaManifestUrl) }
+
     var backFocused by remember { mutableStateOf(false) }
     var exitFocused by remember { mutableStateOf(false) }
     var diagFocused by remember { mutableStateOf(false) }
     var savePlaylistFocused by remember { mutableStateOf(false) }
     var saveEpgFocused by remember { mutableStateOf(false) }
+    var checkOtaFocused by remember { mutableStateOf(false) }
+    var installOtaFocused by remember { mutableStateOf(false) }
     val backFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
@@ -1904,6 +2191,83 @@ private fun SettingsScreen(
                                 color = Color(0xFF94A3B8)
                             )
                         }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    color = Color(0xFF1E293B),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Обновление приложения (OTA APK) • Текущий код: ${OtaUpdater.currentVersionCode(context)}",
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        OutlinedTextField(
+                            value = otaInput,
+                            onValueChange = { otaInput = it },
+                            singleLine = true,
+                            label = { Text("URL JSON-манифеста (version.json)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = { onCheckOta(otaInput) },
+                            enabled = !otaDownloading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { checkOtaFocused = it.isFocused }
+                                .focusable()
+                                .then(
+                                    if (checkOtaFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                                    else Modifier
+                                )
+                        ) {
+                            Text("Проверить обновления")
+                        }
+
+                        if (otaDownloading) {
+                            LinearProgressIndicator(
+                                progress = { otaProgress / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (otaRelease != null && !otaDownloading) {
+                            Button(
+                                onClick = { onDownloadAndInstallOta(otaRelease) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { installOtaFocused = it.isFocused }
+                                    .focusable()
+                                    .then(
+                                        if (installOtaFocused) Modifier.border(2.dp, Color.White, RoundedCornerShape(20.dp))
+                                        else Modifier
+                                    )
+                            ) {
+                                Text("Скачать и установить ${otaRelease.versionName}")
+                            }
+                        } else if (downloadedApkFile != null && downloadedApkFile.exists() && !otaDownloading) {
+                            OutlinedButton(
+                                onClick = { onInstallDownloadedApk(downloadedApkFile) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Запустить установку скачанного APK")
+                            }
+                        }
+
+                        Text(
+                            text = otaStatus ?: "OTA: проверка не выполнялась",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF38BDF8)
+                        )
                     }
                 }
             }
