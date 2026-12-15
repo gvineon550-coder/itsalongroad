@@ -1,6 +1,9 @@
 package com.example.iptvplayer
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.View
@@ -35,6 +38,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +66,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        AppLog.log("APP", "MainActivity создан")
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -155,6 +160,7 @@ fun IptvPlayerScreen() {
     var epgStatus by remember { mutableStateOf<String?>(null) }
 
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showPlayerControls by remember { mutableStateOf(false) }
     var revealControllerTick by remember { mutableIntStateOf(0) }
@@ -163,6 +169,8 @@ fun IptvPlayerScreen() {
     var scheduleChannel by remember { mutableStateOf<Channel?>(null) }
     var archiveLabel by remember { mutableStateOf<String?>(null) }
     var isArchiveMode by remember { mutableStateOf(false) }
+    var lastArchiveUrl by remember { mutableStateOf<String?>(null) }
+    var lastArchiveDurationMs by remember { mutableStateOf<Long?>(null) }
 
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var selectedGroup by remember { mutableStateOf("Все") }
@@ -222,19 +230,23 @@ fun IptvPlayerScreen() {
             } else {
                 "EPG: не задан"
             }
+            AppLog.log("EPG", epgStatus ?: "EPG пуст")
             epgVersion += 1
             return
         }
 
         scope.launch {
             epgStatus = "EPG: загрузка..."
+            AppLog.log("EPG", "Загрузка источников (${sources.size}): ${sources.joinToString()}")
             EpgRepository.loadEpgSources(sources, forceReload = force).fold(
                 onSuccess = { count ->
                     epgStatus = if (count > 0) "EPG: $count передач" else "EPG: пусто"
+                    AppLog.log("EPG", "Успешно загружено передач: $count")
                     epgVersion += 1
                 },
-                onFailure = {
+                onFailure = { err ->
                     epgStatus = "EPG: ошибка загрузки"
+                    AppLog.log("EPG", "Ошибка загрузки EPG: ${err.localizedMessage ?: err.javaClass.simpleName}")
                     epgVersion += 1
                 }
             )
@@ -266,9 +278,10 @@ fun IptvPlayerScreen() {
     }
 
     BackHandler(
-        enabled = scheduleChannel != null || showOverlayEpg || showPlayerControls || isFullscreen || showSettingsScreen
+        enabled = showDiagnosticsDialog || scheduleChannel != null || showOverlayEpg || showPlayerControls || isFullscreen || showSettingsScreen
     ) {
         when {
+            showDiagnosticsDialog -> showDiagnosticsDialog = false
             scheduleChannel != null -> scheduleChannel = null
             showOverlayEpg -> showOverlayEpg = false
             showPlayerControls -> showPlayerControls = false
@@ -317,9 +330,16 @@ fun IptvPlayerScreen() {
         if (!isArchiveMode) return
         exoPlayer.setSeekParameters(SeekParameters.EXACT)
         val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val duration = exoPlayer.duration
-        val maxPos = if (duration != C.TIME_UNSET && duration > 0L) duration else Long.MAX_VALUE
-        val targetPos = (currentPos + deltaMs).coerceIn(0L, maxPos)
+        val playerDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val epgDur = lastArchiveDurationMs?.takeIf { it > 0L } ?: 0L
+        val knownMaxDur = maxOf(playerDur, epgDur)
+        val rawTarget = (currentPos + deltaMs).coerceAtLeast(0L)
+        val targetPos = if (knownMaxDur > 0L) rawTarget.coerceAtMost(knownMaxDur) else rawTarget
+
+        AppLog.log(
+            "SEEK",
+            "delta=${deltaMs}ms, cur=${currentPos}ms, playerDur=${playerDur}ms, epgDur=${epgDur}ms -> target=${targetPos}ms"
+        )
         exoPlayer.seekTo(targetPos)
         bumpPlayerUi(true)
     }
@@ -346,9 +366,16 @@ fun IptvPlayerScreen() {
         retryCounter = 0
         if (!isArchiveMode) {
             prefs.setLastChannelUrl(channel.url)
+        } else {
+            lastArchiveUrl = customStreamUrl
+            lastArchiveDurationMs = archiveDurationMs
         }
         applyChannelHeaders(channel)
         val targetUri = customStreamUrl ?: channel.url
+        AppLog.log(
+            if (isArchiveMode) "ARCHIVE" else "LIVE",
+            "Канал='${channel.name}', title='${customArchiveTitle ?: "Эфир"}', durMs=${archiveDurationMs ?: -1L}, uri=$targetUri"
+        )
         val mediaItem = if (isArchiveMode) {
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
             MediaItem.fromUri(targetUri)
@@ -372,6 +399,17 @@ fun IptvPlayerScreen() {
     LaunchedEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val stateName = when (playbackState) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> "UNKNOWN($playbackState)"
+                }
+                AppLog.log(
+                    "PLAYER",
+                    "state=$stateName, isArchive=$isArchiveMode, pos=${exoPlayer.currentPosition}ms, dur=${exoPlayer.duration}ms"
+                )
                 if (playbackState == Player.STATE_READY) {
                     errorText = null
                     retryCounter = 0
@@ -379,6 +417,10 @@ fun IptvPlayerScreen() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                AppLog.log(
+                    "ERROR",
+                    "code=${error.errorCodeName} (${error.errorCode}), isArchive=$isArchiveMode, msg=${error.localizedMessage}"
+                )
                 val active = currentChannel ?: return
                 if (!isArchiveMode && retryCounter < 4) {
                     retryCounter += 1
@@ -401,7 +443,10 @@ fun IptvPlayerScreen() {
     }
 
     DisposableEffect(Unit) {
-        onDispose { exoPlayer.release() }
+        onDispose {
+            AppLog.log("PLAYER", "Освобождение ExoPlayer")
+            exoPlayer.release()
+        }
     }
 
     fun loadPlaylist(
@@ -415,6 +460,7 @@ fun IptvPlayerScreen() {
         scope.launch {
             isLoading = true
             errorText = null
+            AppLog.log("PLAYLIST", "Загрузка плейлиста: $clean")
             prefs.setActivePlaylistUrl(clean)
             if (saveAsPlaylist) {
                 savedPlaylists = prefs.addOrSelectPlaylist(
@@ -430,6 +476,7 @@ fun IptvPlayerScreen() {
                     val list = parsed.channels
                     channels = list
                     selectedGroup = "Все"
+                    AppLog.log("PLAYLIST", "Загружено каналов: ${list.size}, авто-EPG: ${parsed.epgUrls.size}")
 
                     val lastUrl = prefs.getLastChannelUrl()
                     val targetChannel = list.firstOrNull { it.url == lastUrl } ?: list.firstOrNull()
@@ -445,7 +492,9 @@ fun IptvPlayerScreen() {
                     )
                 },
                 onFailure = { err ->
-                    errorText = "Ошибка плейлиста: ${err.localizedMessage ?: "нет связи"}"
+                    val msg = "Ошибка плейлиста: ${err.localizedMessage ?: "нет связи"}"
+                    errorText = msg
+                    AppLog.log("PLAYLIST", msg)
                 }
             )
             isLoading = false
@@ -478,6 +527,19 @@ fun IptvPlayerScreen() {
         if (focusedIndex in filteredChannels.indices) {
             listState.animateScrollToItem(focusedIndex)
         }
+    }
+
+    if (showDiagnosticsDialog) {
+        DiagnosticsDialog(
+            channelName = currentChannel?.name ?: "Нет",
+            isArchiveMode = isArchiveMode,
+            lastArchiveUrl = lastArchiveUrl,
+            lastArchiveDurationMs = lastArchiveDurationMs,
+            playerDurationMs = exoPlayer.duration,
+            playerPositionMs = exoPlayer.currentPosition,
+            epgStatus = epgStatus,
+            onDismiss = { showDiagnosticsDialog = false }
+        )
     }
 
     if (scheduleChannel != null) {
@@ -590,6 +652,7 @@ fun IptvPlayerScreen() {
             effectiveEpgUrls = effectiveEpgUrls,
             epgStatus = epgStatus,
             onBack = { showSettingsScreen = false },
+            onOpenDiagnostics = { showDiagnosticsDialog = true },
             onSelectPlaylist = { item ->
                 playlistUrl = item.url
                 prefs.setActivePlaylistId(item.id)
@@ -1168,6 +1231,117 @@ fun IptvPlayerScreen() {
 }
 
 @Composable
+private fun DiagnosticsDialog(
+    channelName: String,
+    isArchiveMode: Boolean,
+    lastArchiveUrl: String?,
+    lastArchiveDurationMs: Long?,
+    playerDurationMs: Long,
+    playerPositionMs: Long,
+    epgStatus: String?,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var copiedNotice by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E293B),
+        title = {
+            Text("Диагностика и лог", fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    color = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Канал: $channelName (${if (isArchiveMode) "АРХИВ" else "ЭФИР"})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF38BDF8)
+                        )
+                        Text(
+                            text = "EPG dur: ${lastArchiveDurationMs?.let { "${it / 1000}s" } ?: "нет"} | Player dur: ${if (playerDurationMs > 0 && playerDurationMs != C.TIME_UNSET) "${playerDurationMs / 1000}s" else "unset"} | Pos: ${playerPositionMs / 1000}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Text(
+                            text = epgStatus ?: "EPG: нет данных",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF94A3B8)
+                        )
+                        Text(
+                            text = "Archive URL: ${lastArchiveUrl ?: "ещё не запускался"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFBBF24),
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("IPTV Log", AppLog.dump()))
+                            copiedNotice = true
+                        }
+                    ) {
+                        Text(if (copiedNotice) "Скопировано" else "Копировать лог")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            AppLog.clear()
+                            copiedNotice = false
+                        }
+                    ) {
+                        Text("Очистить")
+                    }
+                }
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0F172A))
+                        .padding(8.dp)
+                ) {
+                    items(AppLog.entries.reversed()) { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = when {
+                                "ERROR" in line -> Color(0xFFF87171)
+                                "ARCHIVE" in line || "SEEK" in line -> Color(0xFF38BDF8)
+                                else -> Color(0xFFE2E8F0)
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть")
+            }
+        }
+    )
+}
+
+@Composable
 private fun SettingsScreen(
     savedPlaylists: List<SavedPlaylist>,
     activePlaylistId: String?,
@@ -1177,6 +1351,7 @@ private fun SettingsScreen(
     effectiveEpgUrls: List<String>,
     epgStatus: String?,
     onBack: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onSelectPlaylist: (SavedPlaylist) -> Unit,
     onTogglePlaylistEpg: (SavedPlaylist, Boolean) -> Unit,
     onAddAndLoadPlaylist: (title: String, url: String, epgEnabled: Boolean) -> Unit,
@@ -1210,17 +1385,22 @@ private fun SettingsScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .onFocusChanged { backFocused = it.isFocused }
-                    .focusable()
-                    .then(
-                        if (backFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(20.dp))
-                        else Modifier
-                    )
-            ) {
-                Text("Назад")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onOpenDiagnostics) {
+                    Text("Лог и диагностика")
+                }
+                OutlinedButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .onFocusChanged { backFocused = it.isFocused }
+                        .focusable()
+                        .then(
+                            if (backFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(20.dp))
+                            else Modifier
+                        )
+                ) {
+                    Text("Назад")
+                }
             }
         }
 
