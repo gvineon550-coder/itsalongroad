@@ -128,12 +128,24 @@ private fun buildOffsetArchiveUri(baseChannelUrl: String, offsetSec: Long): Stri
 private fun PlayerView.syncPlaybackUi(
     isArchive: Boolean,
     showControls: Boolean,
-    revealNow: Boolean
+    revealNow: Boolean,
+    onArchiveSeek: ((Long) -> Unit)? = null
 ) {
     findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility =
         if (isArchive) View.VISIBLE else View.GONE
     setShowFastForwardButton(isArchive)
     setShowRewindButton(isArchive)
+
+    val rewBtn = findViewById<View>(androidx.media3.ui.R.id.exo_rew)
+    val ffwdBtn = findViewById<View>(androidx.media3.ui.R.id.exo_ffwd)
+    if (isArchive && onArchiveSeek != null) {
+        rewBtn?.setOnClickListener { onArchiveSeek(-15_000L) }
+        ffwdBtn?.setOnClickListener { onArchiveSeek(30_000L) }
+    } else {
+        rewBtn?.setOnClickListener(null)
+        ffwdBtn?.setOnClickListener(null)
+    }
+
     useController = showControls
     if (showControls) {
         controllerShowTimeoutMs = 3500
@@ -786,14 +798,20 @@ fun IptvPlayerScreen() {
                         player = exoPlayer
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        syncPlaybackUi(isArchiveMode, showPlayerControls, revealNow = showPlayerControls)
+                        syncPlaybackUi(
+                            isArchive = isArchiveMode,
+                            showControls = showPlayerControls,
+                            revealNow = showPlayerControls,
+                            onArchiveSeek = { delta -> seekArchiveBy(delta) }
+                        )
                     }
                 },
                 update = {
                     it.syncPlaybackUi(
                         isArchive = isArchiveMode,
                         showControls = showPlayerControls,
-                        revealNow = revealControllerTick > 0 && showPlayerControls
+                        revealNow = revealControllerTick > 0 && showPlayerControls,
+                        onArchiveSeek = { delta -> seekArchiveBy(delta) }
                     )
                 },
                 modifier = Modifier.fillMaxSize()
@@ -941,6 +959,24 @@ fun IptvPlayerScreen() {
             .background(Color(0xFF0F172A))
             .statusBarsPadding()
             .navigationBarsPadding()
+            .focusable()
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp && isArchiveMode && searchQuery.isBlank()) {
+                    when (event.key) {
+                        Key.MediaRewind, Key.MediaPrevious -> {
+                            seekArchiveBy(-15_000L)
+                            true
+                        }
+                        Key.MediaFastForward, Key.MediaNext -> {
+                            seekArchiveBy(30_000L)
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
     ) {
         Box(
             modifier = Modifier
@@ -961,14 +997,20 @@ fun IptvPlayerScreen() {
                         player = exoPlayer
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        syncPlaybackUi(isArchiveMode, showPlayerControls, revealNow = showPlayerControls)
+                        syncPlaybackUi(
+                            isArchive = isArchiveMode,
+                            showControls = showPlayerControls,
+                            revealNow = showPlayerControls,
+                            onArchiveSeek = { delta -> seekArchiveBy(delta) }
+                        )
                     }
                 },
                 update = {
                     it.syncPlaybackUi(
                         isArchive = isArchiveMode,
                         showControls = showPlayerControls,
-                        revealNow = revealControllerTick > 0 && showPlayerControls
+                        revealNow = revealControllerTick > 0 && showPlayerControls,
+                        onArchiveSeek = { delta -> seekArchiveBy(delta) }
                     )
                 },
                 modifier = Modifier.fillMaxSize()
