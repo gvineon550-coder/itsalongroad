@@ -3,6 +3,7 @@ package com.example.iptvplayer
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class SavedPlaylist(
     val id: String,
@@ -11,183 +12,158 @@ data class SavedPlaylist(
 )
 
 class AppPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("iptv_tv_prefs", Context.MODE_PRIVATE)
 
-    private val prefs = context.getSharedPreferences("iptv_player_prefs", Context.MODE_PRIVATE)
+    companion object {
+        private const val KEY_PLAYLISTS_JSON = "saved_playlists_json"
+        private const val KEY_ACTIVE_PLAYLIST_ID = "active_playlist_id"
+        private const val KEY_ACTIVE_PLAYLIST_URL = "active_playlist_url"
+        private const val KEY_LAST_CHANNEL_URL = "last_channel_url"
+        private const val KEY_CUSTOM_EPG_URL = "custom_epg_url"
+        private const val KEY_AUTO_EPG_URLS = "auto_epg_urls"
+    }
 
     fun getPlaylists(): List<SavedPlaylist> {
-        val raw = prefs.getString(KEY_PLAYLISTS, null)
-        if (raw.isNullOrBlank()) {
-            return listOf(
-                SavedPlaylist(
-                    id = "default_rus",
-                    title = "Русский плейлист",
-                    url = DEFAULT_PLAYLIST_URL
-                )
-            )
-        }
+        val raw = prefs.getString(KEY_PLAYLISTS_JSON, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            val result = ArrayList<SavedPlaylist>(arr.length())
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val url = obj.optString("url").trim()
-                if (url.isEmpty()) continue
-                val id = obj.optString("id").ifBlank { "pl_$i" }
-                val title = obj.optString("title").ifBlank { guessTitleFromUrl(url, i + 1) }
-                result.add(SavedPlaylist(id = id, title = title, url = url))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+                    val url = obj.optString("url").trim()
+                    if (url.isNotEmpty()) {
+                        val title = obj.optString("title").trim().ifBlank { deriveTitle(url) }
+                        add(SavedPlaylist(id = id, title = title, url = url))
+                    }
+                }
             }
-            if (result.isEmpty()) {
-                listOf(SavedPlaylist("default_rus", "Русский плейлист", DEFAULT_PLAYLIST_URL))
-            } else {
-                result
-            }
-        }.getOrElse {
-            listOf(SavedPlaylist("default_rus", "Русский плейлист", DEFAULT_PLAYLIST_URL))
-        }
+        }.getOrDefault(emptyList())
     }
 
-    fun savePlaylists(list: List<SavedPlaylist>) {
+    fun savePlaylists(items: List<SavedPlaylist>) {
         val arr = JSONArray()
-        for (item in list) {
+        for (item in items) {
             val cleanUrl = item.url.trim()
             if (cleanUrl.isEmpty()) continue
-            arr.put(
-                JSONObject().apply {
-                    put("id", item.id)
-                    put("title", item.title.trim().ifBlank { "Плейлист" })
-                    put("url", cleanUrl)
-                }
-            )
+            val obj = JSONObject()
+                .put("id", item.id.ifBlank { UUID.randomUUID().toString() })
+                .put("title", item.title.trim().ifBlank { deriveTitle(cleanUrl) })
+                .put("url", cleanUrl)
+            arr.put(obj)
         }
-        prefs.edit().putString(KEY_PLAYLISTS, arr.toString()).apply()
+        prefs.edit().putString(KEY_PLAYLISTS_JSON, arr.toString()).apply()
     }
 
-    fun addOrSelectPlaylist(url: String, customTitle: String = ""): List<SavedPlaylist> {
+    fun addOrSelectPlaylist(url: String, title: String = ""): List<SavedPlaylist> {
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty()) return getPlaylists()
-
         val current = getPlaylists().toMutableList()
         val existingIndex = current.indexOfFirst { it.url.equals(cleanUrl, ignoreCase = true) }
-        val targetId = if (existingIndex >= 0) {
+        val chosen: SavedPlaylist = if (existingIndex >= 0) {
             val existing = current[existingIndex]
-            val updatedTitle = customTitle.trim().ifBlank { existing.title }
-            current[existingIndex] = existing.copy(title = updatedTitle)
-            existing.id
+            val updated = if (title.isNotBlank()) existing.copy(title = title.trim()) else existing
+            current[existingIndex] = updated
+            updated
         } else {
-            val newId = "pl_${System.currentTimeMillis()}"
-            val title = customTitle.trim().ifBlank { guessTitleFromUrl(cleanUrl, current.size + 1) }
-            current.add(SavedPlaylist(id = newId, title = title, url = cleanUrl))
-            newId
+            val created = SavedPlaylist(
+                id = UUID.randomUUID().toString(),
+                title = title.trim().ifBlank { deriveTitle(cleanUrl) },
+                url = cleanUrl
+            )
+            current.add(0, created)
+            created
         }
         savePlaylists(current)
-        setActivePlaylistId(targetId)
-        setActivePlaylistUrl(cleanUrl)
+        setActivePlaylistId(chosen.id)
+        setActivePlaylistUrl(chosen.url)
         return current
     }
 
     fun removePlaylist(id: String): List<SavedPlaylist> {
-        val current = getPlaylists().filterNot { it.id == id }
-        val finalList = if (current.isEmpty()) {
-            listOf(SavedPlaylist("default_rus", "Русский плейлист", DEFAULT_PLAYLIST_URL))
-        } else {
-            current
-        }
-        savePlaylists(finalList)
+        val current = getPlaylists()
+        val updated = current.filterNot { it.id == id }
+        savePlaylists(updated)
         if (getActivePlaylistId() == id) {
-            val first = finalList.first()
-            setActivePlaylistId(first.id)
-            setActivePlaylistUrl(first.url)
+            val next = updated.firstOrNull()
+            if (next != null) {
+                setActivePlaylistId(next.id)
+                setActivePlaylistUrl(next.url)
+            } else {
+                prefs.edit().remove(KEY_ACTIVE_PLAYLIST_ID).apply()
+            }
         }
-        return finalList
+        return updated
     }
 
-    fun getActivePlaylistId(): String {
-        val list = getPlaylists()
-        val savedId = prefs.getString(KEY_ACTIVE_PLAYLIST_ID, null)
-        return list.firstOrNull { it.id == savedId }?.id ?: list.first().id
-    }
+    fun getActivePlaylistId(): String? = prefs.getString(KEY_ACTIVE_PLAYLIST_ID, null)
 
     fun setActivePlaylistId(id: String) {
         prefs.edit().putString(KEY_ACTIVE_PLAYLIST_ID, id).apply()
     }
 
-    fun getActivePlaylistUrl(): String {
-        val saved = prefs.getString(KEY_ACTIVE_PLAYLIST_URL, null)?.trim()
-        if (!saved.isNullOrEmpty()) return saved
-        return getPlaylists().firstOrNull { it.id == getActivePlaylistId() }?.url ?: DEFAULT_PLAYLIST_URL
-    }
+    fun getActivePlaylistUrl(): String = prefs.getString(KEY_ACTIVE_PLAYLIST_URL, "").orEmpty()
 
     fun setActivePlaylistUrl(url: String) {
         prefs.edit().putString(KEY_ACTIVE_PLAYLIST_URL, url.trim()).apply()
     }
 
-    fun getLastChannelUrl(): String {
-        return prefs.getString(KEY_LAST_CHANNEL_URL, "").orEmpty()
-    }
+    fun getLastChannelUrl(): String = prefs.getString(KEY_LAST_CHANNEL_URL, "").orEmpty()
 
     fun setLastChannelUrl(url: String) {
         prefs.edit().putString(KEY_LAST_CHANNEL_URL, url.trim()).apply()
     }
 
-    fun getCustomEpgUrl(): String {
-        return prefs.getString(KEY_CUSTOM_EPG_URL, "").orEmpty()
-    }
+    fun getCustomEpgUrl(): String = prefs.getString(KEY_CUSTOM_EPG_URL, "").orEmpty()
 
     fun setCustomEpgUrl(url: String) {
         prefs.edit().putString(KEY_CUSTOM_EPG_URL, url.trim()).apply()
     }
 
     fun getAutoEpgUrls(): List<String> {
-        val raw = prefs.getString(KEY_AUTO_EPG_URLS, null) ?: return emptyList()
+        val raw = prefs.getString(KEY_AUTO_EPG_URLS, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
-            val result = ArrayList<String>(arr.length())
-            for (i in 0 until arr.length()) {
-                val u = arr.optString(i).trim()
-                if (u.isNotEmpty() && !result.contains(u)) {
-                    result.add(u)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val u = arr.optString(i).trim()
+                    if (u.isNotEmpty() && none { it.equals(u, ignoreCase = true) }) {
+                        add(u)
+                    }
                 }
             }
-            result
         }.getOrDefault(emptyList())
     }
 
-    fun mergeAutoEpgUrls(newUrls: List<String>): List<String> {
-        if (newUrls.isEmpty()) return getAutoEpgUrls()
-        val merged = LinkedHashSet<String>(getAutoEpgUrls())
-        for (u in newUrls) {
-            val clean = u.trim()
+    fun mergeAutoEpgUrls(discovered: List<String>): List<String> {
+        val merged = linkedSetOf<String>()
+        merged.addAll(getAutoEpgUrls())
+        for (raw in discovered) {
+            val clean = raw.trim()
             if (clean.isNotEmpty()) merged.add(clean)
         }
-        val list = merged.toList()
+        val result = merged.toList()
         val arr = JSONArray()
-        list.forEach { arr.put(it) }
+        result.forEach { arr.put(it) }
         prefs.edit().putString(KEY_AUTO_EPG_URLS, arr.toString()).apply()
-        return list
+        return result
     }
 
     fun getEffectiveEpgUrls(): List<String> {
         val custom = getCustomEpgUrl().trim()
-        if (custom.isNotEmpty()) {
-            return listOf(custom)
-        }
+        if (custom.isNotEmpty()) return listOf(custom)
         return getAutoEpgUrls()
     }
 
-    private fun guessTitleFromUrl(url: String, index: Int): String {
-        val clean = url.substringBefore('?').substringBefore('#').trimEnd('/')
-        val last = clean.substringAfterLast('/', "").substringBeforeLast('.', "")
-        return if (last.isNotBlank() && last.length <= 28) last else "Плейлист $index"
-    }
-
-    companion object {
-        const val DEFAULT_PLAYLIST_URL = "https://iptv-org.github.io/iptv/languages/rus.m3u"
-
-        private const val KEY_PLAYLISTS = "saved_playlists_json"
-        private const val KEY_ACTIVE_PLAYLIST_ID = "active_playlist_id"
-        private const val KEY_ACTIVE_PLAYLIST_URL = "active_playlist_url"
-        private const val KEY_LAST_CHANNEL_URL = "last_channel_url"
-        private const val KEY_CUSTOM_EPG_URL = "custom_epg_url"
-        private const val KEY_AUTO_EPG_URLS = "auto_epg_urls_json"
+    private fun deriveTitle(url: String): String {
+        val noQuery = url.substringBefore('?').trimEnd('/')
+        val lastSegment = noQuery.substringAfterLast('/', "")
+        return if (lastSegment.isNotBlank() && !lastSegment.equals("get.php", ignoreCase = true)) {
+            lastSegment
+        } else {
+            noQuery.substringAfter("://", noQuery).substringBefore('/')
+        }.ifBlank { "Плейлист" }
     }
 }
