@@ -64,6 +64,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
+private const val GITHUB_OWNER = "gvineon550-coder"
+private const val GITHUB_REPO = "itsalongroad"
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -88,16 +91,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}
-
-private fun loadSavedOtaManifestUrl(context: Context): String {
-    val sp = context.getSharedPreferences("iptv_ota_prefs", Context.MODE_PRIVATE)
-    return sp.getString("ota_manifest_url", "")?.trim().orEmpty()
-}
-
-private fun saveOtaManifestUrl(context: Context, url: String) {
-    val sp = context.getSharedPreferences("iptv_ota_prefs", Context.MODE_PRIVATE)
-    sp.edit().putString("ota_manifest_url", url.trim()).apply()
 }
 
 private fun Modifier.tvSelectable(
@@ -193,9 +186,8 @@ fun IptvPlayerScreen() {
     var epgVersion by remember { mutableIntStateOf(0) }
     var epgStatus by remember { mutableStateOf<String?>(null) }
 
-    var otaManifestUrl by remember { mutableStateOf(loadSavedOtaManifestUrl(context)) }
     var otaStatus by remember { mutableStateOf<String?>(null) }
-    var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
+    var otaRelease by remember { mutableStateOf<GitHubReleaseApk?>(null) }
     var otaDownloading by remember { mutableStateOf(false) }
     var otaProgress by remember { mutableIntStateOf(0) }
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
@@ -286,49 +278,41 @@ fun IptvPlayerScreen() {
         )
     }
 
-    fun checkOtaNow(manifest: String) {
-        val clean = manifest.trim()
-        saveOtaManifestUrl(context, clean)
-        otaManifestUrl = clean
-        if (clean.isEmpty()) {
-            otaStatus = "OTA: укажите ссылку на version.json"
-            return
-        }
+    fun checkGitHubUpdate() {
         scope.launch {
-            otaStatus = "OTA: проверка обновлений..."
+            otaStatus = "GitHub: проверка последнего релиза..."
             otaRelease = null
             downloadedApkFile = null
             val curCode = OtaUpdater.currentVersionCode(context)
-            OtaUpdater.checkUpdate(clean).fold(
-                onSuccess = { info ->
-                    if (info == null) {
-                        otaStatus = "OTA: некорректный манифест"
-                    } else if (info.versionCode > curCode) {
-                        otaRelease = info
-                        otaStatus = "Доступна версия ${info.versionName} (${info.versionCode}), текущая: $curCode"
-                        AppLog.log("OTA", "Найдено обновление: ${info.versionName} (${info.versionCode}) -> ${info.apkUrl}")
+            OtaUpdater.fetchLatestRelease(GITHUB_OWNER, GITHUB_REPO).fold(
+                onSuccess = { rel ->
+                    if (rel == null) {
+                        otaStatus = "GitHub: в последнем релизе нет .apk"
+                    } else if (rel.versionCode > curCode || (rel.versionCode == 0 && rel.tagName.isNotBlank())) {
+                        otaRelease = rel
+                        otaStatus = "Найден релиз ${rel.tagName} (${rel.apkName})"
+                        AppLog.log("OTA", "Релиз ${rel.tagName}: ${rel.apkUrl}")
                     } else {
-                        otaStatus = "Установлена актуальная версия ($curCode)"
-                        AppLog.log("OTA", "Обновлений нет: сервер=${info.versionCode}, текущая=$curCode")
+                        otaStatus = "Установлена актуальная версия (code=$curCode)"
                     }
                 },
                 onFailure = { err ->
-                    otaStatus = "OTA ошибка: ${err.localizedMessage ?: "нет связи"}"
-                    AppLog.log("OTA", "Ошибка проверки OTA: ${err.localizedMessage}")
+                    otaStatus = "GitHub ошибка: ${err.localizedMessage ?: "нет связи"}"
+                    AppLog.log("OTA", "Ошибка GitHub Releases: ${err.localizedMessage}")
                 }
             )
         }
     }
 
-    fun downloadAndInstallOta(release: OtaReleaseInfo) {
+    fun downloadAndInstallGitHub(release: GitHubReleaseApk) {
         if (otaDownloading) return
         scope.launch {
             otaDownloading = true
             otaProgress = 0
-            otaStatus = "OTA: скачивание APK (0%)..."
+            otaStatus = "Скачивание ${release.apkName} (0%)..."
             OtaUpdater.downloadApk(context, release.apkUrl) { pct ->
                 otaProgress = pct
-                otaStatus = "OTA: скачивание APK ($pct%)..."
+                otaStatus = "Скачивание ${release.apkName} ($pct%)..."
             }.fold(
                 onSuccess = { file ->
                     otaDownloading = false
@@ -338,7 +322,7 @@ fun IptvPlayerScreen() {
                 },
                 onFailure = { err ->
                     otaDownloading = false
-                    otaStatus = "Ошибка скачивания APK: ${err.localizedMessage ?: "сбой"}"
+                    otaStatus = "Ошибка скачивания: ${err.localizedMessage ?: "сбой"}"
                     AppLog.log("OTA", "Ошибка скачивания APK: ${err.localizedMessage}")
                 }
             )
@@ -735,9 +719,6 @@ fun IptvPlayerScreen() {
         } else {
             syncEpg(force = false)
         }
-        if (otaManifestUrl.isNotBlank()) {
-            checkOtaNow(otaManifestUrl)
-        }
     }
 
     val activeEpgNow = remember(currentChannel, epgVersion) {
@@ -923,7 +904,6 @@ fun IptvPlayerScreen() {
             autoEpgUrls = autoEpgUrls,
             effectiveEpgUrls = effectiveEpgUrls,
             epgStatus = epgStatus,
-            otaManifestUrl = otaManifestUrl,
             otaStatus = otaStatus,
             otaRelease = otaRelease,
             otaDownloading = otaDownloading,
@@ -972,8 +952,8 @@ fun IptvPlayerScreen() {
                 customEpgUrl = prefs.getCustomEpgUrl()
                 syncEpg(force = forceReload)
             },
-            onCheckOta = { url -> checkOtaNow(url) },
-            onDownloadAndInstallOta = { rel -> downloadAndInstallOta(rel) },
+            onCheckGitHubUpdate = { checkGitHubUpdate() },
+            onDownloadAndInstallGitHub = { rel -> downloadAndInstallGitHub(rel) },
             onInstallDownloadedApk = { file -> launchDownloadedOrPromptPermission(file) }
         )
         return
@@ -1907,9 +1887,8 @@ private fun SettingsScreen(
     autoEpgUrls: List<String>,
     effectiveEpgUrls: List<String>,
     epgStatus: String?,
-    otaManifestUrl: String,
     otaStatus: String?,
-    otaRelease: OtaReleaseInfo?,
+    otaRelease: GitHubReleaseApk?,
     otaDownloading: Boolean,
     otaProgress: Int,
     downloadedApkFile: File?,
@@ -1921,8 +1900,8 @@ private fun SettingsScreen(
     onAddAndLoadPlaylist: (title: String, url: String, epgEnabled: Boolean) -> Unit,
     onDeletePlaylist: (id: String) -> Unit,
     onSaveEpg: (epgUrl: String, forceReload: Boolean) -> Unit,
-    onCheckOta: (manifestUrl: String) -> Unit,
-    onDownloadAndInstallOta: (OtaReleaseInfo) -> Unit,
+    onCheckGitHubUpdate: () -> Unit,
+    onDownloadAndInstallGitHub: (GitHubReleaseApk) -> Unit,
     onInstallDownloadedApk: (File) -> Unit
 ) {
     val context = LocalContext.current
@@ -1930,7 +1909,6 @@ private fun SettingsScreen(
     var newUrl by remember(activePlaylistUrl) { mutableStateOf(activePlaylistUrl) }
     var newPlaylistEpgEnabled by remember { mutableStateOf(true) }
     var epgInput by remember(customEpgUrl) { mutableStateOf(customEpgUrl) }
-    var otaInput by remember(otaManifestUrl) { mutableStateOf(otaManifestUrl) }
 
     var backFocused by remember { mutableStateOf(false) }
     var exitFocused by remember { mutableStateOf(false) }
@@ -2216,20 +2194,12 @@ private fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Обновление приложения (OTA APK) • Текущий код: ${OtaUpdater.currentVersionCode(context)}",
+                            text = "Обновление с GitHub ($GITHUB_OWNER/$GITHUB_REPO) • код ${OtaUpdater.currentVersionCode(context)}",
                             fontWeight = FontWeight.Bold
                         )
 
-                        OutlinedTextField(
-                            value = otaInput,
-                            onValueChange = { otaInput = it },
-                            singleLine = true,
-                            label = { Text("URL JSON-манифеста (version.json)") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
                         Button(
-                            onClick = { onCheckOta(otaInput) },
+                            onClick = onCheckGitHubUpdate,
                             enabled = !otaDownloading,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2240,7 +2210,7 @@ private fun SettingsScreen(
                                     else Modifier
                                 )
                         ) {
-                            Text("Проверить обновления")
+                            Text("Проверить релиз на GitHub")
                         }
 
                         if (otaDownloading) {
@@ -2252,7 +2222,7 @@ private fun SettingsScreen(
 
                         if (otaRelease != null && !otaDownloading) {
                             Button(
-                                onClick = { onDownloadAndInstallOta(otaRelease) },
+                                onClick = { onDownloadAndInstallGitHub(otaRelease) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .onFocusChanged { installOtaFocused = it.isFocused }
@@ -2262,19 +2232,19 @@ private fun SettingsScreen(
                                         else Modifier
                                     )
                             ) {
-                                Text("Скачать и установить ${otaRelease.versionName}")
+                                Text("Скачать и установить ${otaRelease.tagName}")
                             }
                         } else if (downloadedApkFile != null && downloadedApkFile.exists() && !otaDownloading) {
                             OutlinedButton(
                                 onClick = { onInstallDownloadedApk(downloadedApkFile) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Запустить установку скачанного APK")
+                                Text("Установить скачанный APK")
                             }
                         }
 
                         Text(
-                            text = otaStatus ?: "OTA: проверка не выполнялась",
+                            text = otaStatus ?: "Нажмите «Проверить релиз на GitHub»",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF38BDF8)
                         )
