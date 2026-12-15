@@ -42,6 +42,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -50,6 +51,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -285,7 +287,7 @@ fun IptvPlayerScreen() {
 
     val loadControl = remember {
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8000, 30000, 1500, 3000)
+            .setBufferDurationsMs(15000, 120000, 1500, 3000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -301,7 +303,7 @@ fun IptvPlayerScreen() {
             .setRenderersFactory(renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .setLoadControl(loadControl)
-            .setSeekBackIncrementMs(10_000L)
+            .setSeekBackIncrementMs(15_000L)
             .setSeekForwardIncrementMs(30_000L)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -309,6 +311,17 @@ fun IptvPlayerScreen() {
                 playWhenReady = true
                 repeatMode = Player.REPEAT_MODE_OFF
             }
+    }
+
+    fun seekArchiveBy(deltaMs: Long) {
+        if (!isArchiveMode) return
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val duration = exoPlayer.duration
+        val maxPos = if (duration != C.TIME_UNSET && duration > 0L) duration else Long.MAX_VALUE
+        val targetPos = (currentPos + deltaMs).coerceIn(0L, maxPos)
+        exoPlayer.seekTo(targetPos)
+        bumpPlayerUi(true)
     }
 
     fun applyChannelHeaders(channel: Channel) {
@@ -336,25 +349,22 @@ fun IptvPlayerScreen() {
         }
         applyChannelHeaders(channel)
         val targetUri = customStreamUrl ?: channel.url
-        val builder = MediaItem.Builder().setUri(targetUri)
-        if (isArchiveMode) {
-            if (archiveDurationMs != null && archiveDurationMs > 0L) {
-                builder.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(0L)
-                        .setEndPositionMs(archiveDurationMs)
+        val mediaItem = if (isArchiveMode) {
+            exoPlayer.setSeekParameters(SeekParameters.EXACT)
+            MediaItem.fromUri(targetUri)
+        } else {
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            MediaItem.Builder()
+                .setUri(targetUri)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setMaxPlaybackSpeed(1.03f)
+                        .setMinPlaybackSpeed(0.97f)
                         .build()
                 )
-            }
-        } else {
-            builder.setLiveConfiguration(
-                MediaItem.LiveConfiguration.Builder()
-                    .setMaxPlaybackSpeed(1.03f)
-                    .setMinPlaybackSpeed(0.97f)
-                    .build()
-            )
+                .build()
         }
-        exoPlayer.setMediaItem(builder.build())
+        exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
         exoPlayer.play()
     }
@@ -629,6 +639,24 @@ fun IptvPlayerScreen() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .focusable()
+                .onKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp && isArchiveMode) {
+                        when (event.key) {
+                            Key.DirectionLeft, Key.MediaRewind, Key.MediaPrevious -> {
+                                seekArchiveBy(-15_000L)
+                                true
+                            }
+                            Key.DirectionRight, Key.MediaFastForward, Key.MediaNext -> {
+                                seekArchiveBy(30_000L)
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
                 .clickable {
                     val nextState = !showPlayerControls
                     showPlayerControls = nextState
