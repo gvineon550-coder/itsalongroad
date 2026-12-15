@@ -6,6 +6,8 @@ import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedInputStream
 import java.io.InputStream
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -17,12 +19,20 @@ data class EpgProgram(
     val title: String,
     val startMillis: Long,
     val stopMillis: Long
-)
+) {
+    val isPast: Boolean
+        get() = stopMillis <= System.currentTimeMillis()
+
+    val isCurrent: Boolean
+        get() {
+            val now = System.currentTimeMillis()
+            return now >= startMillis && now < stopMillis
+        }
+}
 
 data class ChannelEpgNow(
     val currentTitle: String? = null,
     val nextTitle: String? = null,
-    val progress: Float = 0f,
     val timeRange: String = ""
 )
 
@@ -90,23 +100,16 @@ object EpgRepository {
         channel: Channel,
         nowMillis: Long = System.currentTimeMillis()
     ): ChannelEpgNow? {
-        if (programsByChannelId.isEmpty()) return null
-
-        val resolvedId = resolveChannelId(channel) ?: return null
-        val list = programsByChannelId[resolvedId] ?: return null
+        val list = getChannelSchedule(channel)
         if (list.isEmpty()) return null
 
         val currentIdx = list.indexOfFirst { nowMillis >= it.startMillis && nowMillis < it.stopMillis }
         if (currentIdx >= 0) {
             val current = list[currentIdx]
             val next = list.getOrNull(currentIdx + 1)
-            val duration = (current.stopMillis - current.startMillis).coerceAtLeast(1L)
-            val progress = ((nowMillis - current.startMillis).toFloat() / duration.toFloat())
-                .coerceIn(0f, 1f)
             return ChannelEpgNow(
                 currentTitle = current.title,
                 nextTitle = next?.title,
-                progress = progress,
                 timeRange = "${formatHm(current.startMillis)}–${formatHm(current.stopMillis)}"
             )
         }
@@ -115,9 +118,77 @@ object EpgRepository {
         return ChannelEpgNow(
             currentTitle = null,
             nextTitle = upcoming.title,
-            progress = 0f,
             timeRange = "Далее в ${formatHm(upcoming.startMillis)}"
         )
+    }
+
+    fun getChannelSchedule(channel: Channel): List<EpgProgram> {
+        if (programsByChannelId.isEmpty()) return emptyList()
+        val resolvedId = resolveChannelId(channel) ?: return emptyList()
+        return programsByChannelId[resolvedId].orEmpty()
+    }
+
+    fun buildCatchupUrl(
+        channel: Channel,
+        program: EpgProgram
+    ): String? {
+        val template = channel.catchupSource.trim()
+        val baseUrl = channel.url.trim()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val startSec = program.startMillis / 1000L
+        val stopSec = program.stopMillis / 1000L
+        val durationSec = ((program.stopMillis - program.startMillis) / 1000L).coerceAtLeast(60L)
+        val offsetSec = (nowSec - startSec).coerceAtLeast(1L)
+
+        fun applyPlaceholders(raw: String): String {
+            val utcStart = formatUtc(program.startMillis, "yyyy-MM-dd'T'HH:mm:ss'Z'")
+            val utcStop = formatUtc(program.stopMillis, "yyyy-MM-dd'T'HH:mm:ss'Z'")
+            val ymdhmStart = formatUtc(program.startMillis, "yyyyMMddHHmm")
+            val ymdhmStop = formatUtc(program.stopMillis, "yyyyMMddHHmm")
+            val ymdhmsStart = formatUtc(program.startMillis, "yyyyMMddHHmmss")
+            val ymdhmsStop = formatUtc(program.stopMillis, "yyyyMMddHHmmss")
+
+            return raw
+                .replace("\${start}", startSec.toString(), ignoreCase = true)
+                .replace("{start}", startSec.toString(), ignoreCase = true)
+                .replace("\${end}", stopSec.toString(), ignoreCase = true)
+                .replace("{end}", stopSec.toString(), ignoreCase = true)
+                .replace("\${stop}", stopSec.toString(), ignoreCase = true)
+                .replace("{stop}", stopSec.toString(), ignoreCase = true)
+                .replace("\${duration}", durationSec.toString(), ignoreCase = true)
+                .replace("{duration}", durationSec.toString(), ignoreCase = true)
+                .replace("\${offset}", offsetSec.toString(), ignoreCase = true)
+                .replace("{offset}", offsetSec.toString(), ignoreCase = true)
+                .replace("{utc:yyyy-MM-ddTHH:mm:ssZ}", utcStart, ignoreCase = true)
+                .replace("{utc:yyyyMMddHHmm}", ymdhmStart, ignoreCase = true)
+                .replace("{utc:yyyyMMddHHmmss}", ymdhmsStart, ignoreCase = true)
+                .replace("{utcend:yyyy-MM-ddTHH:mm:ssZ}", utcStop, ignoreCase = true)
+                .replace("{utcend:yyyyMMddHHmm}", ymdhmStop, ignoreCase = true)
+                .replace("{utcend:yyyyMMddHHmmss}", ymdhmsStop, ignoreCase = true)
+        }
+
+        if (template.isNotEmpty()) {
+            val resolved = if (template.startsWith("http://", true) || template.startsWith("https://", true)) {
+                applyPlaceholders(template)
+            } else {
+                val sep = if (baseUrl.contains('?')) '&' else '?'
+                "$baseUrl$sep${applyPlaceholders(template.removePrefix("?").removePrefix("&"))}"
+            }
+            return resolved
+        }
+
+        val mode = channel.catchupType.lowercase(Locale.ROOT)
+        if (mode.isBlank() && channel.catchupDays <= 0) return null
+
+        val sep = if (baseUrl.contains('?')) '&' else '?'
+        val encodedTitle = URLEncoder.encode(program.title, StandardCharsets.UTF_8.name())
+        return when {
+            mode.contains("flussonic") || mode.contains("archive") ->
+                "$baseUrl${sep}utc=$startSec&lutc=$nowSec&title=$encodedTitle"
+            mode.contains("append") || channel.catchupDays > 0 ->
+                "$baseUrl${sep}start=$startSec&end=$stopSec"
+            else -> null
+        }
     }
 
     private fun resolveChannelId(channel: Channel): String? {
@@ -285,8 +356,15 @@ object EpgRepository {
         return 0L
     }
 
-    private fun formatHm(millis: Long): String {
+    fun formatHm(millis: Long): String {
         val sdf = SimpleDateFormat("HH:mm", Locale.getDefault())
+        return sdf.format(Date(millis))
+    }
+
+    private fun formatUtc(millis: Long, pattern: String): String {
+        val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
         return sdf.format(Date(millis))
     }
 }
