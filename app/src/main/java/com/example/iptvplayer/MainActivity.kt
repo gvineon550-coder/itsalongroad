@@ -90,6 +90,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun loadSavedOtaManifestUrl(context: Context): String {
+    val sp = context.getSharedPreferences("iptv_ota_prefs", Context.MODE_PRIVATE)
+    return sp.getString("ota_manifest_url", "")?.trim().orEmpty()
+}
+
+private fun saveOtaManifestUrl(context: Context, url: String) {
+    val sp = context.getSharedPreferences("iptv_ota_prefs", Context.MODE_PRIVATE)
+    sp.edit().putString("ota_manifest_url", url.trim()).apply()
+}
+
 private fun Modifier.tvSelectable(
     isFocused: Boolean,
     onFocusChange: (Boolean) -> Unit,
@@ -183,7 +193,7 @@ fun IptvPlayerScreen() {
     var epgVersion by remember { mutableIntStateOf(0) }
     var epgStatus by remember { mutableStateOf<String?>(null) }
 
-    var otaManifestUrl by remember { mutableStateOf(prefs.getOtaManifestUrl()) }
+    var otaManifestUrl by remember { mutableStateOf(loadSavedOtaManifestUrl(context)) }
     var otaStatus by remember { mutableStateOf<String?>(null) }
     var otaRelease by remember { mutableStateOf<OtaReleaseInfo?>(null) }
     var otaDownloading by remember { mutableStateOf(false) }
@@ -278,7 +288,7 @@ fun IptvPlayerScreen() {
 
     fun checkOtaNow(manifest: String) {
         val clean = manifest.trim()
-        prefs.setOtaManifestUrl(clean)
+        saveOtaManifestUrl(context, clean)
         otaManifestUrl = clean
         if (clean.isEmpty()) {
             otaStatus = "OTA: укажите ссылку на version.json"
