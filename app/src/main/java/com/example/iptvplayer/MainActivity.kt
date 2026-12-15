@@ -110,8 +110,9 @@ private fun Modifier.tvSelectable(
     )
 
 @OptIn(UnstableApi::class)
-private fun PlayerView.hideProgressBar() {
-    findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility = View.GONE
+private fun PlayerView.updateProgressBarVisibility(showForArchive: Boolean) {
+    findViewById<View>(androidx.media3.ui.R.id.exo_progress)?.visibility =
+        if (showForArchive) View.VISIBLE else View.GONE
 }
 
 @OptIn(UnstableApi::class)
@@ -500,10 +501,10 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        hideProgressBar()
+                        updateProgressBarVisibility(archiveLabel != null)
                     }
                 },
-                update = { it.hideProgressBar() },
+                update = { it.updateProgressBarVisibility(archiveLabel != null) },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -647,10 +648,10 @@ fun IptvPlayerScreen() {
                         useController = true
                         setShowNextButton(false)
                         setShowPreviousButton(false)
-                        hideProgressBar()
+                        updateProgressBarVisibility(archiveLabel != null)
                     }
                 },
-                update = { it.hideProgressBar() },
+                update = { it.updateProgressBarVisibility(archiveLabel != null) },
                 modifier = Modifier.fillMaxSize()
             )
             if (currentChannel == null) {
