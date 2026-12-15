@@ -116,6 +116,14 @@ private fun Modifier.tvSelectable(
         }
     )
 
+private fun buildOffsetArchiveUri(baseChannelUrl: String, offsetSec: Long): String {
+    val cleanBase = baseChannelUrl
+        .substringBefore("?offset=")
+        .substringBefore("&offset=")
+    val sep = if (cleanBase.contains("?")) "&" else "?"
+    return "${cleanBase}${sep}offset=-${offsetSec.coerceAtLeast(1L)}"
+}
+
 @OptIn(UnstableApi::class)
 private fun PlayerView.syncPlaybackUi(
     isArchive: Boolean,
@@ -171,6 +179,9 @@ fun IptvPlayerScreen() {
     var isArchiveMode by remember { mutableStateOf(false) }
     var lastArchiveUrl by remember { mutableStateOf<String?>(null) }
     var lastArchiveDurationMs by remember { mutableStateOf<Long?>(null) }
+    var archiveBaseUrl by remember { mutableStateOf<String?>(null) }
+    var archiveStartEpochSec by remember { mutableStateOf<Long?>(null) }
+    var archiveCurrentOffsetSec by remember { mutableStateOf<Long?>(null) }
 
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var selectedGroup by remember { mutableStateOf("Все") }
@@ -326,24 +337,6 @@ fun IptvPlayerScreen() {
             }
     }
 
-    fun seekArchiveBy(deltaMs: Long) {
-        if (!isArchiveMode) return
-        exoPlayer.setSeekParameters(SeekParameters.EXACT)
-        val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val playerDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-        val epgDur = lastArchiveDurationMs?.takeIf { it > 0L } ?: 0L
-        val knownMaxDur = maxOf(playerDur, epgDur)
-        val rawTarget = (currentPos + deltaMs).coerceAtLeast(0L)
-        val targetPos = if (knownMaxDur > 0L) rawTarget.coerceAtMost(knownMaxDur) else rawTarget
-
-        AppLog.log(
-            "SEEK",
-            "delta=${deltaMs}ms, cur=${currentPos}ms, playerDur=${playerDur}ms, epgDur=${epgDur}ms -> target=${targetPos}ms"
-        )
-        exoPlayer.seekTo(targetPos)
-        bumpPlayerUi(true)
-    }
-
     fun applyChannelHeaders(channel: Channel) {
         val ua = channel.userAgent?.takeIf { it.isNotBlank() } ?: defaultUserAgent
         val extraHeaders = channel.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
@@ -355,7 +348,9 @@ fun IptvPlayerScreen() {
         channel: Channel,
         customStreamUrl: String? = null,
         customArchiveTitle: String? = null,
-        archiveDurationMs: Long? = null
+        archiveDurationMs: Long? = null,
+        archiveStartSec: Long? = null,
+        archiveOffsetSec: Long? = null
     ) {
         errorText = null
         currentChannel = channel
@@ -366,15 +361,21 @@ fun IptvPlayerScreen() {
         retryCounter = 0
         if (!isArchiveMode) {
             prefs.setLastChannelUrl(channel.url)
+            archiveBaseUrl = null
+            archiveStartEpochSec = null
+            archiveCurrentOffsetSec = null
         } else {
             lastArchiveUrl = customStreamUrl
             lastArchiveDurationMs = archiveDurationMs
+            archiveBaseUrl = channel.url
+            archiveStartEpochSec = archiveStartSec
+            archiveCurrentOffsetSec = archiveOffsetSec
         }
         applyChannelHeaders(channel)
         val targetUri = customStreamUrl ?: channel.url
         AppLog.log(
             if (isArchiveMode) "ARCHIVE" else "LIVE",
-            "Канал='${channel.name}', title='${customArchiveTitle ?: "Эфир"}', durMs=${archiveDurationMs ?: -1L}, uri=$targetUri"
+            "Канал='${channel.name}', title='${customArchiveTitle ?: "Эфир"}', durMs=${archiveDurationMs ?: -1L}, offsetSec=${archiveOffsetSec ?: -1L}, uri=$targetUri"
         )
         val mediaItem = if (isArchiveMode) {
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
@@ -394,6 +395,52 @@ fun IptvPlayerScreen() {
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
         exoPlayer.play()
+    }
+
+    fun seekArchiveBy(deltaMs: Long) {
+        val activeCh = currentChannel ?: return
+        if (!isArchiveMode) return
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+
+        val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val windowDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val candidatePos = currentPos + deltaMs
+
+        if (windowDur > 0L && candidatePos in 0L..windowDur) {
+            AppLog.log("SEEK", "Внутри окна: cur=${currentPos}ms, delta=${deltaMs}ms -> pos=${candidatePos}ms")
+            exoPlayer.seekTo(candidatePos)
+            bumpPlayerUi(true)
+            return
+        }
+
+        val baseUrl = archiveBaseUrl ?: activeCh.url
+        val nowSec = System.currentTimeMillis() / 1000L
+        val progDurSec = ((lastArchiveDurationMs ?: 0L) / 1000L).coerceAtLeast(60L)
+        val startSec = archiveStartEpochSec ?: (nowSec - (archiveCurrentOffsetSec ?: progDurSec))
+        val endSec = startSec + progDurSec
+
+        val currentOffset = archiveCurrentOffsetSec ?: (nowSec - startSec).coerceAtLeast(1L)
+        val approxPlaybackSecInProgram = ((nowSec - currentOffset) - startSec + (currentPos / 1000L))
+            .coerceIn(0L, progDurSec)
+        val targetProgramSec = (approxPlaybackSecInProgram + (deltaMs / 1000L))
+            .coerceIn(0L, progDurSec.coerceAtLeast(1L))
+        val targetEpochSec = (startSec + targetProgramSec).coerceAtMost(endSec)
+        val newOffsetSec = (nowSec - targetEpochSec).coerceAtLeast(1L)
+        val nextUrl = buildOffsetArchiveUri(baseUrl, newOffsetSec)
+
+        AppLog.log(
+            "SEEK",
+            "За пределы окна (${windowDur}ms): delta=${deltaMs}ms, progSec=$approxPlaybackSecInProgram -> $targetProgramSec, newOffset=-${newOffsetSec}s"
+        )
+        startMedia(
+            channel = activeCh,
+            customStreamUrl = nextUrl,
+            customArchiveTitle = archiveLabel ?: "Архив",
+            archiveDurationMs = lastArchiveDurationMs,
+            archiveStartSec = startSec,
+            archiveOffsetSec = newOffsetSec
+        )
+        bumpPlayerUi(true)
     }
 
     LaunchedEffect(exoPlayer) {
@@ -582,6 +629,9 @@ fun IptvPlayerScreen() {
                                 null
                             }
                             val durationMs = (prog.stopMillis - prog.startMillis).coerceAtLeast(0L)
+                            val startSec = prog.startMillis / 1000L
+                            val nowSec = System.currentTimeMillis() / 1000L
+                            val offsetSec = (nowSec - startSec).coerceAtLeast(1L)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -601,7 +651,9 @@ fun IptvPlayerScreen() {
                                                 channel = targetCh,
                                                 customStreamUrl = catchupUrl,
                                                 customArchiveTitle = "Архив: ${prog.title}",
-                                                archiveDurationMs = durationMs
+                                                archiveDurationMs = durationMs,
+                                                archiveStartSec = startSec,
+                                                archiveOffsetSec = offsetSec
                                             )
                                         }
                                     }
