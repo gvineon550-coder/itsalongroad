@@ -38,8 +38,12 @@ data class ChannelEpgNow(
 
 object EpgRepository {
 
+    private const val MAX_EPG_SOURCES = 3
+
     private val channelNameById = HashMap<String, String>()
     private val programsByChannelId = HashMap<String, List<EpgProgram>>()
+    private val resolvedChannelIdCache = HashMap<String, String?>()
+    private val nowProgramCache = HashMap<String, ChannelEpgNow?>()
     private var loadedSourceKey: String = ""
 
     private val xmltvFormats = listOf(
@@ -55,16 +59,19 @@ object EpgRepository {
         forceReload: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val cleanUrls = urls
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(MAX_EPG_SOURCES)
+
             val key = cleanUrls.joinToString("|")
             if (!forceReload && key == loadedSourceKey && programsByChannelId.isNotEmpty()) {
                 return@runCatching programsByChannelId.values.sumOf { it.size }
             }
 
             if (cleanUrls.isEmpty()) {
-                channelNameById.clear()
-                programsByChannelId.clear()
-                loadedSourceKey = ""
+                clearAll()
                 return@runCatching 0
             }
 
@@ -91,35 +98,63 @@ object EpgRepository {
             programsByChannelId.clear()
             programsByChannelId.putAll(sortedMap)
 
+            resolvedChannelIdCache.clear()
+            nowProgramCache.clear()
+
             loadedSourceKey = key
             programsByChannelId.values.sumOf { it.size }
         }
+    }
+
+    private fun clearAll() {
+        channelNameById.clear()
+        programsByChannelId.clear()
+        resolvedChannelIdCache.clear()
+        nowProgramCache.clear()
+        loadedSourceKey = ""
     }
 
     fun getNowProgram(
         channel: Channel,
         nowMillis: Long = System.currentTimeMillis()
     ): ChannelEpgNow? {
+        if (programsByChannelId.isEmpty()) return null
+
+        val cacheKey = "${channel.tvgId}|${channel.name}"
+        if (nowProgramCache.containsKey(cacheKey)) {
+            return nowProgramCache[cacheKey]
+        }
+
         val list = getChannelSchedule(channel)
-        if (list.isEmpty()) return null
+        if (list.isEmpty()) {
+            nowProgramCache[cacheKey] = null
+            return null
+        }
 
         val currentIdx = list.indexOfFirst { nowMillis >= it.startMillis && nowMillis < it.stopMillis }
-        if (currentIdx >= 0) {
+        val result = if (currentIdx >= 0) {
             val current = list[currentIdx]
             val next = list.getOrNull(currentIdx + 1)
-            return ChannelEpgNow(
+            ChannelEpgNow(
                 currentTitle = current.title,
                 nextTitle = next?.title,
                 timeRange = "${formatHm(current.startMillis)}–${formatHm(current.stopMillis)}"
             )
+        } else {
+            val upcoming = list.firstOrNull { it.startMillis > nowMillis }
+            if (upcoming != null) {
+                ChannelEpgNow(
+                    currentTitle = null,
+                    nextTitle = upcoming.title,
+                    timeRange = "Далее в ${formatHm(upcoming.startMillis)}"
+                )
+            } else {
+                null
+            }
         }
 
-        val upcoming = list.firstOrNull { it.startMillis > nowMillis } ?: return null
-        return ChannelEpgNow(
-            currentTitle = null,
-            nextTitle = upcoming.title,
-            timeRange = "Далее в ${formatHm(upcoming.startMillis)}"
-        )
+        nowProgramCache[cacheKey] = result
+        return result
     }
 
     fun getChannelSchedule(channel: Channel): List<EpgProgram> {
@@ -129,17 +164,14 @@ object EpgRepository {
     }
 
     fun hasCatchup(channel: Channel): Boolean {
-        val source = readStringProp(channel, "catchupSource")
-        val type = readStringProp(channel, "catchupType")
-        val days = readIntProp(channel, "catchupDays")
-        return source.isNotBlank() || type.isNotBlank() || days > 0
+        return channel.catchupSource.isNotBlank() || channel.catchupType.isNotBlank() || channel.catchupDays > 0
     }
 
     fun buildCatchupUrl(
         channel: Channel,
         program: EpgProgram
     ): String? {
-        val template = readStringProp(channel, "catchupSource").trim()
+        val template = channel.catchupSource.trim()
         val baseUrl = channel.url.trim()
         val nowSec = System.currentTimeMillis() / 1000L
         val startSec = program.startMillis / 1000L
@@ -183,8 +215,8 @@ object EpgRepository {
             }
         }
 
-        val mode = readStringProp(channel, "catchupType").lowercase(Locale.ROOT)
-        val days = readIntProp(channel, "catchupDays")
+        val mode = channel.catchupType.lowercase(Locale.ROOT)
+        val days = channel.catchupDays
         if (mode.isBlank() && days <= 0) return null
 
         val sep = if (baseUrl.contains('?')) '&' else '?'
@@ -198,54 +230,50 @@ object EpgRepository {
         }
     }
 
-    private fun readStringProp(target: Any, name: String): String {
-        return runCatching {
-            val getterName = "get" + name.replaceFirstChar { it.uppercase(Locale.ROOT) }
-            val method = target.javaClass.methods.firstOrNull {
-                it.name == getterName && it.parameterCount == 0
-            }
-            method?.invoke(target)?.toString().orEmpty()
-        }.getOrDefault("")
-    }
-
-    private fun readIntProp(target: Any, name: String): Int {
-        return runCatching {
-            val getterName = "get" + name.replaceFirstChar { it.uppercase(Locale.ROOT) }
-            val method = target.javaClass.methods.firstOrNull {
-                it.name == getterName && it.parameterCount == 0
-            }
-            when (val value = method?.invoke(target)) {
-                is Int -> value
-                is Number -> value.toInt()
-                is String -> value.toIntOrNull() ?: 0
-                else -> 0
-            }
-        }.getOrDefault(0)
-    }
-
     private fun resolveChannelId(channel: Channel): String? {
+        val cacheKey = "${channel.tvgId}|${channel.name}"
+        if (resolvedChannelIdCache.containsKey(cacheKey)) {
+            return resolvedChannelIdCache[cacheKey]
+        }
+
         val rawTvgId = channel.tvgId.trim()
         if (rawTvgId.isNotEmpty()) {
-            if (programsByChannelId.containsKey(rawTvgId)) return rawTvgId
+            if (programsByChannelId.containsKey(rawTvgId)) {
+                resolvedChannelIdCache[cacheKey] = rawTvgId
+                return rawTvgId
+            }
             val lower = rawTvgId.lowercase(Locale.ROOT)
-            programsByChannelId.keys.firstOrNull { it.lowercase(Locale.ROOT) == lower }?.let { return it }
+            programsByChannelId.keys.firstOrNull { it.lowercase(Locale.ROOT) == lower }?.let {
+                resolvedChannelIdCache[cacheKey] = it
+                return it
+            }
         }
 
         val targetName = normalizeName(channel.name)
-        if (targetName.isEmpty()) return null
+        if (targetName.isEmpty()) {
+            resolvedChannelIdCache[cacheKey] = null
+            return null
+        }
 
         channelNameById.entries.firstOrNull { (chId, xmlName) ->
             val normXml = normalizeName(xmlName)
             normXml == targetName && programsByChannelId.containsKey(chId)
-        }?.let { return it.key }
+        }?.let {
+            resolvedChannelIdCache[cacheKey] = it.key
+            return it.key
+        }
 
         channelNameById.entries.firstOrNull { (chId, xmlName) ->
             val normXml = normalizeName(xmlName)
             normXml.isNotEmpty() &&
                 (normXml.contains(targetName) || targetName.contains(normXml)) &&
                 programsByChannelId.containsKey(chId)
-        }?.let { return it.key }
+        }?.let {
+            resolvedChannelIdCache[cacheKey] = it.key
+            return it.key
+        }
 
+        resolvedChannelIdCache[cacheKey] = null
         return null
     }
 
