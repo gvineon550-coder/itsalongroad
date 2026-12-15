@@ -210,6 +210,8 @@ fun IptvPlayerScreen() {
     var retryCounter by remember { mutableIntStateOf(0) }
 
     val overlayEpgFocusRequester = remember { FocusRequester() }
+    val settingsBtnFocusRequester = remember { FocusRequester() }
+    val firstChannelFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(exitHintVisible) {
         if (exitHintVisible) {
@@ -637,6 +639,17 @@ fun IptvPlayerScreen() {
         }
     }
 
+    LaunchedEffect(showSettingsScreen, isFullscreen, isLoading, filteredChannels.size) {
+        if (!showSettingsScreen && !isFullscreen && !isLoading) {
+            delay(80L)
+            if (filteredChannels.isNotEmpty()) {
+                runCatching { firstChannelFocusRequester.requestFocus() }
+            } else {
+                runCatching { settingsBtnFocusRequester.requestFocus() }
+            }
+        }
+    }
+
     if (showDiagnosticsDialog) {
         DiagnosticsDialog(
             channelName = currentChannel?.name ?: "Нет",
@@ -1036,379 +1049,435 @@ fun IptvPlayerScreen() {
             .background(Color(0xFF0F172A))
             .statusBarsPadding()
             .navigationBarsPadding()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .focusable()
-                .onKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyUp && isArchiveMode && searchQuery.isBlank()) {
-                        when (event.key) {
-                            Key.MediaRewind, Key.MediaPrevious -> {
-                                seekArchiveBy(-15_000L)
-                                true
-                            }
-                            Key.MediaFastForward, Key.MediaNext -> {
-                                seekArchiveBy(30_000L)
-                                true
-                            }
-                            else -> false
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp && isArchiveMode && searchQuery.isBlank()) {
+                    when (event.key) {
+                        Key.MediaRewind, Key.MediaPrevious -> {
+                            seekArchiveBy(-15_000L)
+                            true
                         }
-                    } else {
-                        false
+                        Key.MediaFastForward, Key.MediaNext -> {
+                            seekArchiveBy(30_000L)
+                            true
+                        }
+                        else -> false
                     }
-                }
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(Color.Black)
-                    .clickable {
-                        val nextState = !showPlayerControls
-                        showPlayerControls = nextState
-                        if (nextState) revealControllerTick += 1 else showOverlayEpg = false
-                        uiActivityTick += 1
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            setShowNextButton(false)
-                            setShowPreviousButton(false)
-                            syncPlaybackUi(
-                                isArchive = isArchiveMode,
-                                showControls = showPlayerControls,
-                                revealNow = showPlayerControls,
-                                onArchiveSeek = { delta -> seekArchiveBy(delta) }
-                            )
-                        }
-                    },
-                    update = {
-                        it.syncPlaybackUi(
-                            isArchive = isArchiveMode,
-                            showControls = showPlayerControls,
-                            revealNow = revealControllerTick > 0 && showPlayerControls,
-                            onArchiveSeek = { delta -> seekArchiveBy(delta) }
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (currentChannel == null) {
-                    Text("Выберите канал или откройте Настройки", color = Color(0xFF94A3B8))
-                }
-
-                if (showOverlayEpg && currentChannel != null) {
-                    Surface(
-                        color = Color(0xE60F172A),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, Color(0xFF334155)),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                            .fillMaxWidth(0.78f)
-                            .clickable {
-                                bumpPlayerUi(true)
-                                scheduleChannel = currentChannel
-                            }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            if (archiveLabel != null) {
-                                Text(
-                                    text = archiveLabel!!,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF38BDF8),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (activeEpgNow != null) {
-                                Text(
-                                    text = if (activeEpgNow.currentTitle != null) {
-                                        "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
-                                    } else {
-                                        "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF38BDF8),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                activeEpgNow.nextTitle?.let { next ->
-                                    if (activeEpgNow.currentTitle != null) {
-                                        Text(
-                                            text = "Далее: $next",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFCBD5E1),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                            Text(
-                                text = "Нажмите для расписания и архива",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                if (showPlayerControls) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                    ) {
-                        Surface(
-                            color = Color(0xCC0F172A),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .focusRequester(overlayEpgFocusRequester)
-                                .tvSelectable(
-                                    isFocused = overlayEpgBtnFocused,
-                                    onFocusChange = { overlayEpgBtnFocused = it },
-                                    onActivate = {
-                                        showOverlayEpg = !showOverlayEpg
-                                        bumpPlayerUi(true)
-                                    },
-                                    borderRadiusDp = 8
-                                )
-                                .clickable {
-                                    showOverlayEpg = !showOverlayEpg
-                                    bumpPlayerUi(true)
-                                }
-                        ) {
-                            Text(
-                                text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
-                                color = Color(0xFF38BDF8),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
-                        }
-
-                        Surface(
-                            color = Color(0xCC0F172A),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .tvSelectable(
-                                    isFocused = fullscreenBtnFocused,
-                                    onFocusChange = { fullscreenBtnFocused = it },
-                                    onActivate = {
-                                        showPlayerControls = false
-                                        isFullscreen = true
-                                    },
-                                    borderRadiusDp = 8
-                                )
-                                .clickable {
-                                    showPlayerControls = false
-                                    isFullscreen = true
-                                }
-                        ) {
-                            Text(
-                                text = "Полный экран",
-                                color = Color(0xFF38BDF8),
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
+                } else {
+                    false
                 }
             }
-
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Левая колонка: плеер + активный канал / EPG + кнопка Настройки
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF1E293B))
-                    .clickable(enabled = currentChannel != null) {
-                        bumpPlayerUi(true)
-                        scheduleChannel = currentChannel
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .weight(0.56f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = currentChannel?.name ?: "Нет активного канала",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            showPlayerControls = false
-                            showOverlayEpg = false
-                            exitHintVisible = false
-                            showSettingsScreen = true
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (settingsBtnFocused) Color(0xFF38BDF8) else Color(0xFF334155)
-                        ),
-                        modifier = Modifier
-                            .onFocusChanged { settingsBtnFocused = it.isFocused }
-                            .focusable()
-                    ) {
-                        Text("Настройки")
-                    }
-                }
-
-                if (archiveLabel != null) {
-                    Text(
-                        text = archiveLabel!!,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF38BDF8),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (activeEpgNow != null) {
-                    Text(
-                        text = if (activeEpgNow.currentTitle != null) {
-                            "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
-                        } else {
-                            "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF38BDF8),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    activeEpgNow.nextTitle?.let { next ->
-                        if (activeEpgNow.currentTitle != null) {
-                            Text(
-                                text = "Далее: $next • Нажмите для расписания",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                singleLine = true,
-                placeholder = { Text("Поиск канала...") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(bottom = 6.dp)
-            ) {
-                items(groups) { group ->
-                    val active = group == selectedGroup
-                    var groupFocused by remember(group) { mutableStateOf(false) }
-                    FilterChip(
-                        selected = active,
-                        onClick = { selectedGroup = group },
-                        label = { Text(group, maxLines = 1) },
-                        modifier = Modifier
-                            .onFocusChanged { groupFocused = it.isFocused }
-                            .then(
-                                if (groupFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
-                                else Modifier
-                            )
-                    )
-                }
-            }
-
-            if (errorText != null) {
-                Text(
-                    text = errorText!!,
-                    color = Color(0xFFF87171),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-            }
-
-            if (isLoading) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black)
+                        .clickable {
+                            val nextState = !showPlayerControls
+                            showPlayerControls = nextState
+                            if (nextState) revealControllerTick += 1 else showOverlayEpg = false
+                            uiActivityTick += 1
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    itemsIndexed(filteredChannels, key = { idx, ch -> "${ch.url}#$idx" }) { index, channel ->
-                        val selected = channel == currentChannel
-                        val focused = index == focusedIndex
-                        val itemEpg = remember(channel, epgVersion) {
-                            EpgRepository.getNowProgram(channel)
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                setShowNextButton(false)
+                                setShowPreviousButton(false)
+                                syncPlaybackUi(
+                                    isArchive = isArchiveMode,
+                                    showControls = showPlayerControls,
+                                    revealNow = showPlayerControls,
+                                    onArchiveSeek = { delta -> seekArchiveBy(delta) }
+                                )
+                            }
+                        },
+                        update = {
+                            it.syncPlaybackUi(
+                                isArchive = isArchiveMode,
+                                showControls = showPlayerControls,
+                                revealNow = revealControllerTick > 0 && showPlayerControls,
+                                onArchiveSeek = { delta -> seekArchiveBy(delta) }
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (currentChannel == null) {
+                        Text(
+                            text = if (isLoading) "Загрузка плейлиста..." else "Выберите канал или откройте Настройки",
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+
+                    if (showOverlayEpg && currentChannel != null) {
+                        Surface(
+                            color = Color(0xE60F172A),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(8.dp)
+                                .fillMaxWidth(0.82f)
+                                .clickable {
+                                    bumpPlayerUi(true)
+                                    scheduleChannel = currentChannel
+                                }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (archiveLabel != null) {
+                                    Text(
+                                        text = archiveLabel!!,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF38BDF8),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (activeEpgNow != null) {
+                                    Text(
+                                        text = if (activeEpgNow.currentTitle != null) {
+                                            "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                                        } else {
+                                            "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF38BDF8),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    activeEpgNow.nextTitle?.let { next ->
+                                        if (activeEpgNow.currentTitle != null) {
+                                            Text(
+                                                text = "Далее: $next",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFCBD5E1),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Нажмите для расписания и архива",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF94A3B8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
+                    }
+
+                    if (showPlayerControls) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                        ) {
+                            Surface(
+                                color = Color(0xCC0F172A),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .focusRequester(overlayEpgFocusRequester)
+                                    .tvSelectable(
+                                        isFocused = overlayEpgBtnFocused,
+                                        onFocusChange = { overlayEpgBtnFocused = it },
+                                        onActivate = {
+                                            showOverlayEpg = !showOverlayEpg
+                                            bumpPlayerUi(true)
+                                        },
+                                        borderRadiusDp = 8
+                                    )
+                                    .clickable {
+                                        showOverlayEpg = !showOverlayEpg
+                                        bumpPlayerUi(true)
+                                    }
+                            ) {
+                                Text(
+                                    text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
+                                    color = Color(0xFF38BDF8),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+
+                            Surface(
+                                color = Color(0xCC0F172A),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .tvSelectable(
+                                        isFocused = fullscreenBtnFocused,
+                                        onFocusChange = { fullscreenBtnFocused = it },
+                                        onActivate = {
+                                            showPlayerControls = false
+                                            isFullscreen = true
+                                        },
+                                        borderRadiusDp = 8
+                                    )
+                                    .clickable {
+                                        showPlayerControls = false
+                                        isFullscreen = true
+                                    }
+                            ) {
+                                Text(
+                                    text = "Полный экран",
+                                    color = Color(0xFF38BDF8),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1E293B))
+                        .clickable(enabled = currentChannel != null) {
+                            bumpPlayerUi(true)
+                            scheduleChannel = currentChannel
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = currentChannel?.name ?: "Нет активного канала",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                showPlayerControls = false
+                                showOverlayEpg = false
+                                exitHintVisible = false
+                                showSettingsScreen = true
+                            },
+                            border = BorderStroke(
+                                if (settingsBtnFocused) 2.dp else 1.dp,
+                                if (settingsBtnFocused) Color(0xFF38BDF8) else Color(0xFF475569)
+                            ),
+                            modifier = Modifier
+                                .focusRequester(settingsBtnFocusRequester)
+                                .onFocusChanged { settingsBtnFocused = it.isFocused }
+                                .focusable()
+                        ) {
+                            Text("Настройки")
+                        }
+                    }
+
+                    if (archiveLabel != null) {
+                        Text(
+                            text = archiveLabel!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF38BDF8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (activeEpgNow != null) {
+                        Text(
+                            text = if (activeEpgNow.currentTitle != null) {
+                                "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
+                            } else {
+                                "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF38BDF8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        activeEpgNow.nextTitle?.let { next ->
+                            if (activeEpgNow.currentTitle != null) {
+                                Text(
+                                    text = "Далее: $next • Нажмите для расписания",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF94A3B8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (errorText != null) {
+                        Text(
+                            text = errorText!!,
+                            color = Color(0xFFF87171),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Правая колонка: поиск, группы и список каналов
+            Column(
+                modifier = Modifier
+                    .weight(0.44f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Поиск канала...") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(groups) { group ->
+                        val active = group == selectedGroup
+                        var groupFocused by remember(group) { mutableStateOf(false) }
+                        FilterChip(
+                            selected = active,
+                            onClick = { selectedGroup = group },
+                            label = { Text(group, maxLines = 1) },
+                            modifier = Modifier
+                                .onFocusChanged { groupFocused = it.isFocused }
+                                .then(
+                                    if (groupFocused) Modifier.border(2.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
+                                    else Modifier
+                                )
+                        )
+                    }
+                }
+
+                if (errorText != null && currentChannel != null) {
+                    Text(
+                        text = errorText!!,
+                        color = Color(0xFFF87171),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                if (isLoading && filteredChannels.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                } else if (filteredChannels.isEmpty()) {
+                    Surface(
+                        color = Color(0xFF1E293B),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    when {
-                                        selected -> Color(0xFF0284C7).copy(alpha = 0.28f)
-                                        focused -> Color(0xFF334155)
-                                        else -> Color(0xFF1E293B)
-                                    }
-                                )
-                                .tvSelectable(
-                                    isFocused = focused,
-                                    onFocusChange = { isNowFocused ->
-                                        if (isNowFocused) focusedIndex = index
-                                    },
-                                    onActivate = { startMedia(channel) }
-                                )
-                                .clickable {
-                                    focusedIndex = index
-                                    startMedia(channel)
-                                }
-                                .padding(12.dp)
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = channel.name,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Список каналов пуст",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
-                            val subLine = if (itemEpg?.currentTitle != null) {
-                                "${channel.group} • ${itemEpg.timeRange} ${itemEpg.currentTitle}"
-                            } else if (itemEpg?.nextTitle != null) {
-                                "${channel.group} • ${itemEpg.timeRange}: ${itemEpg.nextTitle}"
-                            } else {
-                                channel.group
-                            }
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = subLine,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (itemEpg?.currentTitle != null) Color(0xFF93C5FD) else Color(0xFF94A3B8),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Откройте «Настройки» слева, чтобы указать M3U-плейлист или посмотреть лог.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF94A3B8)
                             )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(filteredChannels, key = { idx, ch -> "${ch.url}#$idx" }) { index, channel ->
+                            val selected = channel == currentChannel
+                            val focused = index == focusedIndex
+                            val itemEpg = remember(channel, epgVersion) {
+                                EpgRepository.getNowProgram(channel)
+                            }
+                            val firstItemModifier = if (index == 0) {
+                                Modifier.focusRequester(firstChannelFocusRequester)
+                            } else {
+                                Modifier
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(firstItemModifier)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        when {
+                                            selected -> Color(0xFF0284C7).copy(alpha = 0.28f)
+                                            focused -> Color(0xFF334155)
+                                            else -> Color(0xFF1E293B)
+                                        }
+                                    )
+                                    .tvSelectable(
+                                        isFocused = focused,
+                                        onFocusChange = { isNowFocused ->
+                                            if (isNowFocused) focusedIndex = index
+                                        },
+                                        onActivate = { startMedia(channel) }
+                                    )
+                                    .clickable {
+                                        focusedIndex = index
+                                        startMedia(channel)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = channel.name,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val subLine = if (itemEpg?.currentTitle != null) {
+                                    "${channel.group} • ${itemEpg.timeRange} ${itemEpg.currentTitle}"
+                                } else if (itemEpg?.nextTitle != null) {
+                                    "${channel.group} • ${itemEpg.timeRange}: ${itemEpg.nextTitle}"
+                                } else {
+                                    channel.group
+                                }
+                                Text(
+                                    text = subLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (itemEpg?.currentTitle != null) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -1422,7 +1491,7 @@ fun IptvPlayerScreen() {
                 border = BorderStroke(1.dp, Color(0xFF38BDF8)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 20.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 Text(
                     text = "Нажмите Назад ещё раз для выхода",
