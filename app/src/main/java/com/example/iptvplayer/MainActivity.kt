@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -148,7 +149,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun Modifier.tvSelectable(
+private fun Modifier.tvActionItem(
     isFocused: Boolean,
     onFocusChange: (Boolean) -> Unit,
     onActivate: () -> Unit,
@@ -156,6 +157,7 @@ private fun Modifier.tvSelectable(
 ): Modifier = this
     .onFocusChanged { onFocusChange(it.isFocused) }
     .focusable()
+    .clickable(onClick = onActivate)
     .onKeyEvent { event ->
         if (event.type == KeyEventType.KeyUp &&
             (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
@@ -297,19 +299,23 @@ fun IptvPlayerScreen() {
 
     LaunchedEffect(showPlayerControls, showOverlayEpg, showOverlayChannelList, uiActivityTick) {
         if (showPlayerControls || showOverlayEpg || showOverlayChannelList) {
-            delay(4500L)
+            delay(5000L)
             showPlayerControls = false
             showOverlayEpg = false
             showOverlayChannelList = false
         }
     }
 
-    LaunchedEffect(showPlayerControls, showOverlayChannelList, isFullscreen) {
+    LaunchedEffect(showOverlayChannelList) {
         if (showOverlayChannelList) {
-            delay(60L)
+            delay(80L)
             runCatching { overlayChannelFocusRequester.requestFocus() }
-        } else if (showPlayerControls) {
-            delay(50L)
+        }
+    }
+
+    LaunchedEffect(showPlayerControls, showOverlayChannelList, isFullscreen) {
+        if (isFullscreen && showPlayerControls && !showOverlayChannelList) {
+            delay(80L)
             runCatching { overlayEpgFocusRequester.requestFocus() }
         }
     }
@@ -605,11 +611,7 @@ fun IptvPlayerScreen() {
         val list = filteredChannels.ifEmpty { channels }
         if (list.isEmpty()) return
         val currentIdx = list.indexOfFirst { it.url == currentChannel?.url }
-        val nextIdx = if (currentIdx < 0) {
-            0
-        } else {
-            (currentIdx + delta).mod(list.size)
-        }
+        val nextIdx = if (currentIdx < 0) 0 else (currentIdx + delta).mod(list.size)
         startMedia(list[nextIdx])
     }
 
@@ -623,7 +625,6 @@ fun IptvPlayerScreen() {
         val candidatePos = currentPos + deltaMs
 
         if (windowDur > 0L && candidatePos in 0L..windowDur) {
-            AppLog.log("SEEK", "Внутри окна: cur=${currentPos}ms, delta=${deltaMs}ms -> pos=${candidatePos}ms")
             exoPlayer.seekTo(candidatePos)
             bumpPlayerUi(true)
             return
@@ -644,10 +645,6 @@ fun IptvPlayerScreen() {
         val newOffsetSec = (nowSec - targetEpochSec).coerceAtLeast(1L)
         val nextUrl = buildOffsetArchiveUri(baseUrl, newOffsetSec)
 
-        AppLog.log(
-            "SEEK",
-            "За пределы окна (${windowDur}ms): delta=${deltaMs}ms, progSec=$approxPlaybackSecInProgram -> $targetProgramSec, newOffset=-${newOffsetSec}s"
-        )
         startMedia(
             channel = activeCh,
             customStreamUrl = nextUrl,
@@ -786,6 +783,7 @@ fun IptvPlayerScreen() {
     var scheduleCardFocused by remember { mutableStateOf(false) }
     var fullscreenBtnFocused by remember { mutableStateOf(false) }
     var overlayEpgBtnFocused by remember { mutableStateOf(false) }
+    var initialMainFocusDone by remember { mutableStateOf(false) }
 
     LaunchedEffect(filteredChannels.size, selectedGroup, searchQuery) {
         if (filteredChannels.isEmpty()) {
@@ -795,19 +793,22 @@ fun IptvPlayerScreen() {
         }
     }
 
-    LaunchedEffect(focusedIndex) {
-        if (focusedIndex in filteredChannels.indices) {
-            listState.animateScrollToItem(focusedIndex)
+    LaunchedEffect(showSettingsScreen, isFullscreen) {
+        if (!showSettingsScreen && !isFullscreen) {
+            initialMainFocusDone = false
         }
     }
 
-    LaunchedEffect(showSettingsScreen, isFullscreen, isLoading, filteredChannels.size) {
-        if (!showSettingsScreen && !isFullscreen && !isLoading) {
-            delay(80L)
-            if (filteredChannels.isNotEmpty()) {
-                runCatching { firstChannelFocusRequester.requestFocus() }
+    LaunchedEffect(showSettingsScreen, isFullscreen, isLoading, filteredChannels.isNotEmpty()) {
+        if (!showSettingsScreen && !isFullscreen && !isLoading && !initialMainFocusDone) {
+            delay(100L)
+            val target = if (filteredChannels.isNotEmpty()) {
+                firstChannelFocusRequester
             } else {
-                runCatching { settingsBtnFocusRequester.requestFocus() }
+                settingsBtnFocusRequester
+            }
+            if (runCatching { target.requestFocus() }.isSuccess) {
+                initialMainFocusDone = true
             }
         }
     }
@@ -840,11 +841,7 @@ fun IptvPlayerScreen() {
                 Column {
                     Text(targetCh.name, fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (canCatchup) {
-                            "Архив доступен для прошедших передач"
-                        } else {
-                            "Телепрограмма канала"
-                        },
+                        text = if (canCatchup) "Архив доступен для прошедших передач" else "Телепрограмма канала",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF94A3B8)
                     )
@@ -856,7 +853,9 @@ fun IptvPlayerScreen() {
                 } else {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.heightIn(max = 360.dp)
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .focusGroup()
                     ) {
                         items(scheduleList) { prog ->
                             val catchupUrl = if (prog.isPast) {
@@ -869,6 +868,20 @@ fun IptvPlayerScreen() {
                             val nowSec = System.currentTimeMillis() / 1000L
                             val offsetSec = (nowSec - startSec).coerceAtLeast(1L)
                             var itemFocused by remember(prog.startMillis, prog.title) { mutableStateOf(false) }
+                            val activateCatchup = {
+                                if (catchupUrl != null) {
+                                    scheduleChannel = null
+                                    showOverlayEpg = false
+                                    startMedia(
+                                        channel = targetCh,
+                                        customStreamUrl = catchupUrl,
+                                        customArchiveTitle = "Архив: ${prog.title}",
+                                        archiveDurationMs = durationMs,
+                                        archiveStartSec = startSec,
+                                        archiveOffsetSec = offsetSec
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -880,39 +893,18 @@ fun IptvPlayerScreen() {
                                             else -> Color(0xFF0F172A).copy(alpha = 0.6f)
                                         }
                                     )
-                                    .tvSelectable(
-                                        isFocused = itemFocused,
-                                        onFocusChange = { itemFocused = it },
-                                        onActivate = {
-                                            if (catchupUrl != null) {
-                                                scheduleChannel = null
-                                                showOverlayEpg = false
-                                                startMedia(
-                                                    channel = targetCh,
-                                                    customStreamUrl = catchupUrl,
-                                                    customArchiveTitle = "Архив: ${prog.title}",
-                                                    archiveDurationMs = durationMs,
-                                                    archiveStartSec = startSec,
-                                                    archiveOffsetSec = offsetSec
-                                                )
-                                            }
-                                        },
-                                        borderRadiusDp = 8
-                                    )
-                                    .clickable(enabled = catchupUrl != null) {
+                                    .then(
                                         if (catchupUrl != null) {
-                                            scheduleChannel = null
-                                            showOverlayEpg = false
-                                            startMedia(
-                                                channel = targetCh,
-                                                customStreamUrl = catchupUrl,
-                                                customArchiveTitle = "Архив: ${prog.title}",
-                                                archiveDurationMs = durationMs,
-                                                archiveStartSec = startSec,
-                                                archiveOffsetSec = offsetSec
+                                            Modifier.tvActionItem(
+                                                isFocused = itemFocused,
+                                                onFocusChange = { itemFocused = it },
+                                                onActivate = activateCatchup,
+                                                borderRadiusDp = 8
                                             )
+                                        } else {
+                                            Modifier
                                         }
-                                    }
+                                    )
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1020,16 +1012,9 @@ fun IptvPlayerScreen() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .focusable()
                 .onKeyEvent { event ->
                     if (event.type == KeyEventType.KeyUp) {
                         when {
-                            event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter -> {
-                                if (!showOverlayChannelList) {
-                                    bumpPlayerUi(!showPlayerControls)
-                                }
-                                true
-                            }
                             event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
                                 if (!showOverlayChannelList && overlayList.isNotEmpty()) {
                                     showOverlayChannelList = true
@@ -1068,17 +1053,6 @@ fun IptvPlayerScreen() {
                     } else {
                         false
                     }
-                }
-                .clickable {
-                    val nextState = !showPlayerControls
-                    showPlayerControls = nextState
-                    if (nextState) {
-                        revealControllerTick += 1
-                    } else {
-                        showOverlayEpg = false
-                        showOverlayChannelList = false
-                    }
-                    uiActivityTick += 1
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -1104,7 +1078,19 @@ fun IptvPlayerScreen() {
                         onArchiveSeek = { delta -> seekArchiveBy(delta) }
                     )
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable {
+                        val nextState = !showPlayerControls
+                        showPlayerControls = nextState
+                        if (nextState) {
+                            revealControllerTick += 1
+                        } else {
+                            showOverlayEpg = false
+                            showOverlayChannelList = false
+                        }
+                        uiActivityTick += 1
+                    }
             )
 
             if (showOverlayChannelList && overlayList.isNotEmpty()) {
@@ -1117,6 +1103,7 @@ fun IptvPlayerScreen() {
                         .padding(16.dp)
                         .fillMaxWidth(0.38f)
                         .fillMaxHeight(0.82f)
+                        .focusGroup()
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -1152,13 +1139,12 @@ fun IptvPlayerScreen() {
                                                 else -> Color(0xFF1E293B)
                                             }
                                         )
-                                        .tvSelectable(
+                                        .tvActionItem(
                                             isFocused = ovFocused,
                                             onFocusChange = { ovFocused = it },
                                             onActivate = { startMedia(ch) },
                                             borderRadiusDp = 8
                                         )
-                                        .clickable { startMedia(ch) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1222,23 +1208,6 @@ fun IptvPlayerScreen() {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            activeEpgNow.nextTitle?.let { next ->
-                                if (activeEpgNow.currentTitle != null) {
-                                    Text(
-                                        text = "Далее: $next",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFCBD5E1),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = "EPG не загружен",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8)
-                            )
                         }
                         Text(
                             text = "Нажмите для расписания и архива",
@@ -1255,13 +1224,14 @@ fun IptvPlayerScreen() {
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
+                        .focusGroup()
                 ) {
                     Surface(
                         color = Color(0xCC0F172A),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .focusRequester(overlayEpgFocusRequester)
-                            .tvSelectable(
+                            .tvActionItem(
                                 isFocused = overlayEpgBtnFocused,
                                 onFocusChange = { overlayEpgBtnFocused = it },
                                 onActivate = {
@@ -1270,10 +1240,6 @@ fun IptvPlayerScreen() {
                                 },
                                 borderRadiusDp = 8
                             )
-                            .clickable {
-                                showOverlayEpg = !showOverlayEpg
-                                bumpPlayerUi(true)
-                            }
                     ) {
                         Text(
                             text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
@@ -1286,24 +1252,17 @@ fun IptvPlayerScreen() {
                     Surface(
                         color = Color(0xCC0F172A),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .tvSelectable(
-                                isFocused = fullscreenBtnFocused,
-                                onFocusChange = { fullscreenBtnFocused = it },
-                                onActivate = {
-                                    showPlayerControls = false
-                                    showOverlayEpg = false
-                                    showOverlayChannelList = false
-                                    isFullscreen = false
-                                },
-                                borderRadiusDp = 8
-                            )
-                            .clickable {
+                        modifier = Modifier.tvActionItem(
+                            isFocused = fullscreenBtnFocused,
+                            onFocusChange = { fullscreenBtnFocused = it },
+                            onActivate = {
                                 showPlayerControls = false
                                 showOverlayEpg = false
                                 showOverlayChannelList = false
                                 isFullscreen = false
-                            }
+                            },
+                            borderRadiusDp = 8
+                        )
                     ) {
                         Text(
                             text = "Свернуть",
@@ -1326,21 +1285,21 @@ fun IptvPlayerScreen() {
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyUp) {
+                if (event.type == KeyEventType.KeyUp && searchQuery.isBlank()) {
                     when {
-                        !isArchiveMode && event.key == Key.DirectionLeft && searchQuery.isBlank() -> {
+                        !isArchiveMode && event.key == Key.MediaPrevious -> {
                             stepChannelBy(-1)
                             true
                         }
-                        !isArchiveMode && event.key == Key.DirectionRight && searchQuery.isBlank() -> {
+                        !isArchiveMode && event.key == Key.MediaNext -> {
                             stepChannelBy(1)
                             true
                         }
-                        isArchiveMode && searchQuery.isBlank() && (event.key == Key.MediaRewind || event.key == Key.MediaPrevious) -> {
+                        isArchiveMode && (event.key == Key.MediaRewind || event.key == Key.MediaPrevious) -> {
                             seekArchiveBy(-15_000L)
                             true
                         }
-                        isArchiveMode && searchQuery.isBlank() && (event.key == Key.MediaFastForward || event.key == Key.MediaNext) -> {
+                        isArchiveMode && (event.key == Key.MediaFastForward || event.key == Key.MediaNext) -> {
                             seekArchiveBy(30_000L)
                             true
                         }
@@ -1358,7 +1317,8 @@ fun IptvPlayerScreen() {
             Column(
                 modifier = Modifier
                     .weight(0.56f)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
@@ -1406,93 +1366,26 @@ fun IptvPlayerScreen() {
                         )
                     }
 
-                    if (showOverlayEpg && currentChannel != null) {
-                        Surface(
-                            color = Color(0xE60F172A),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, Color(0xFF334155)),
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(8.dp)
-                                .fillMaxWidth(0.82f)
-                                .clickable {
-                                    bumpPlayerUi(true)
-                                    scheduleChannel = currentChannel
-                                }
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                if (archiveLabel != null) {
-                                    Text(
-                                        text = archiveLabel!!,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF38BDF8),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (activeEpgNow != null) {
-                                    Text(
-                                        text = if (activeEpgNow.currentTitle != null) {
-                                            "Сейчас: ${activeEpgNow.currentTitle} (${activeEpgNow.timeRange})"
-                                        } else {
-                                            "Далее: ${activeEpgNow.nextTitle.orEmpty()} (${activeEpgNow.timeRange})"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF38BDF8),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    activeEpgNow.nextTitle?.let { next ->
-                                        if (activeEpgNow.currentTitle != null) {
-                                            Text(
-                                                text = "Далее: $next",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFFCBD5E1),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = "Нажмите для расписания и архива",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
                     if (showPlayerControls) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
+                                .focusGroup()
                         ) {
                             Surface(
                                 color = Color(0xCC0F172A),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .focusRequester(overlayEpgFocusRequester)
-                                    .tvSelectable(
-                                        isFocused = overlayEpgBtnFocused,
-                                        onFocusChange = { overlayEpgBtnFocused = it },
-                                        onActivate = {
-                                            showOverlayEpg = !showOverlayEpg
-                                            bumpPlayerUi(true)
-                                        },
-                                        borderRadiusDp = 8
-                                    )
-                                    .clickable {
+                                modifier = Modifier.tvActionItem(
+                                    isFocused = overlayEpgBtnFocused,
+                                    onFocusChange = { overlayEpgBtnFocused = it },
+                                    onActivate = {
                                         showOverlayEpg = !showOverlayEpg
                                         bumpPlayerUi(true)
-                                    }
+                                    },
+                                    borderRadiusDp = 8
+                                )
                             ) {
                                 Text(
                                     text = if (showOverlayEpg) "Скрыть EPG" else "EPG",
@@ -1505,20 +1398,15 @@ fun IptvPlayerScreen() {
                             Surface(
                                 color = Color(0xCC0F172A),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .tvSelectable(
-                                        isFocused = fullscreenBtnFocused,
-                                        onFocusChange = { fullscreenBtnFocused = it },
-                                        onActivate = {
-                                            showPlayerControls = false
-                                            isFullscreen = true
-                                        },
-                                        borderRadiusDp = 8
-                                    )
-                                    .clickable {
+                                modifier = Modifier.tvActionItem(
+                                    isFocused = fullscreenBtnFocused,
+                                    onFocusChange = { fullscreenBtnFocused = it },
+                                    onActivate = {
                                         showPlayerControls = false
                                         isFullscreen = true
-                                    }
+                                    },
+                                    borderRadiusDp = 8
+                                )
                             ) {
                                 Text(
                                     text = "Полный экран",
@@ -1576,30 +1464,21 @@ fun IptvPlayerScreen() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color(0xFF0F172A).copy(alpha = 0.55f))
-                            .onFocusChanged { scheduleCardFocused = it.isFocused }
-                            .focusable(enabled = currentChannel != null)
-                            .onKeyEvent { event ->
-                                if (currentChannel != null && event.type == KeyEventType.KeyUp &&
-                                    (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
-                                ) {
-                                    bumpPlayerUi(true)
-                                    scheduleChannel = currentChannel
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
                             .then(
-                                if (scheduleCardFocused) {
-                                    Modifier.border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(8.dp))
+                                if (currentChannel != null) {
+                                    Modifier.tvActionItem(
+                                        isFocused = scheduleCardFocused,
+                                        onFocusChange = { scheduleCardFocused = it },
+                                        onActivate = {
+                                            bumpPlayerUi(true)
+                                            scheduleChannel = currentChannel
+                                        },
+                                        borderRadiusDp = 8
+                                    )
                                 } else {
                                     Modifier
                                 }
                             )
-                            .clickable(enabled = currentChannel != null) {
-                                bumpPlayerUi(true)
-                                scheduleChannel = currentChannel
-                            }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -1612,7 +1491,6 @@ fun IptvPlayerScreen() {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-
                         if (activeEpgNow != null) {
                             Text(
                                 text = if (activeEpgNow.currentTitle != null) {
@@ -1625,17 +1503,6 @@ fun IptvPlayerScreen() {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            activeEpgNow.nextTitle?.let { next ->
-                                if (activeEpgNow.currentTitle != null) {
-                                    Text(
-                                        text = "Далее: $next • Нажмите для расписания",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF94A3B8),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
                         } else if (errorText != null) {
                             Text(
                                 text = errorText!!,
@@ -1660,7 +1527,8 @@ fun IptvPlayerScreen() {
             Column(
                 modifier = Modifier
                     .weight(0.44f)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
@@ -1672,7 +1540,8 @@ fun IptvPlayerScreen() {
                 )
 
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.focusGroup()
                 ) {
                     items(groups) { group ->
                         val active = group == selectedGroup
@@ -1700,10 +1569,7 @@ fun IptvPlayerScreen() {
                 }
 
                 if (isLoading && filteredChannels.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 } else if (filteredChannels.isEmpty()) {
@@ -1713,17 +1579,11 @@ fun IptvPlayerScreen() {
                         modifier = Modifier.fillMaxSize()
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp),
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = "Список каналов пуст",
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
+                            Text("Список каналов пуст", fontWeight = FontWeight.Bold, color = Color.White)
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Откройте «Настройки» слева, чтобы указать M3U-плейлист или посмотреть лог.",
@@ -1736,7 +1596,7 @@ fun IptvPlayerScreen() {
                     LazyColumn(
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().focusGroup()
                     ) {
                         itemsIndexed(filteredChannels, key = { idx, ch -> "${ch.url}#$idx" }) { index, channel ->
                             val selected = channel == currentChannel
@@ -1761,17 +1621,16 @@ fun IptvPlayerScreen() {
                                             else -> Color(0xFF1E293B)
                                         }
                                     )
-                                    .tvSelectable(
+                                    .tvActionItem(
                                         isFocused = focused,
                                         onFocusChange = { isNowFocused ->
                                             if (isNowFocused) focusedIndex = index
                                         },
-                                        onActivate = { startMedia(channel) }
+                                        onActivate = {
+                                            focusedIndex = index
+                                            startMedia(channel)
+                                        }
                                     )
-                                    .clickable {
-                                        focusedIndex = index
-                                        startMedia(channel)
-                                    }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text(
@@ -1838,23 +1697,11 @@ private fun DiagnosticsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF1E293B),
-        title = {
-            Text("Диагностика и лог", fontWeight = FontWeight.Bold)
-        },
+        title = { Text("Диагностика и лог", fontWeight = FontWeight.Bold) },
         text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Surface(
-                    color = Color(0xFF0F172A),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = Color(0xFF0F172A), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = "Канал: $channelName (${if (isArchiveMode) "АРХИВ" else "ЭФИР"})",
                             style = MaterialTheme.typography.labelSmall,
@@ -1881,21 +1728,17 @@ private fun DiagnosticsDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("IPTV Log", AppLog.dump()))
-                            copiedNotice = true
-                        }
-                    ) {
+                    OutlinedButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("IPTV Log", AppLog.dump()))
+                        copiedNotice = true
+                    }) {
                         Text(if (copiedNotice) "Скопировано" else "Копировать лог")
                     }
-                    OutlinedButton(
-                        onClick = {
-                            AppLog.clear()
-                            copiedNotice = false
-                        }
-                    ) {
+                    OutlinedButton(onClick = {
+                        AppLog.clear()
+                        copiedNotice = false
+                    }) {
                         Text("Очистить")
                     }
                 }
@@ -1925,9 +1768,7 @@ private fun DiagnosticsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть")
-            }
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
         }
     )
 }
@@ -1974,7 +1815,7 @@ private fun SettingsScreen(
     val backFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        delay(50L)
+        delay(80L)
         runCatching { backFocusRequester.requestFocus() }
     }
 
@@ -1984,7 +1825,8 @@ private fun SettingsScreen(
             .background(Color(0xFF0F172A))
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(12.dp),
+            .padding(12.dp)
+            .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
@@ -1992,18 +1834,11 @@ private fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "Настройки",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
+            Text("Настройки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenDiagnostics,
-                    border = BorderStroke(
-                        1.dp,
-                        if (diagFocused) Color(0xFF38BDF8) else Color(0xFF334155)
-                    ),
+                    border = BorderStroke(1.dp, if (diagFocused) Color(0xFF38BDF8) else Color(0xFF334155)),
                     modifier = Modifier.onFocusChanged { diagFocused = it.isFocused }
                 ) {
                     Text("Лог и диагностика")
@@ -2022,10 +1857,7 @@ private fun SettingsScreen(
                 }
                 Button(
                     onClick = onExitApp,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF991B1B),
-                        contentColor = Color.White
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF991B1B), contentColor = Color.White),
                     modifier = Modifier
                         .onFocusChanged { exitFocused = it.isFocused }
                         .then(
@@ -2040,20 +1872,12 @@ private fun SettingsScreen(
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().focusGroup()
         ) {
             item {
-                Surface(
-                    color = Color(0xFF1E293B),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                Surface(color = Color(0xFF1E293B), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Плейлисты M3U", fontWeight = FontWeight.Bold)
-
                         OutlinedTextField(
                             value = newTitle,
                             onValueChange = { newTitle = it },
@@ -2061,7 +1885,6 @@ private fun SettingsScreen(
                             label = { Text("Название (необязательно)") },
                             modifier = Modifier.fillMaxWidth()
                         )
-
                         OutlinedTextField(
                             value = newUrl,
                             onValueChange = { newUrl = it },
@@ -2069,22 +1892,14 @@ private fun SettingsScreen(
                             label = { Text("Ссылка на плейлист M3U") },
                             modifier = Modifier.fillMaxWidth()
                         )
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "Загружать EPG для этого плейлиста",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Switch(
-                                checked = newPlaylistEpgEnabled,
-                                onCheckedChange = { newPlaylistEpgEnabled = it }
-                            )
+                            Text("Загружать EPG для этого плейлиста", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = newPlaylistEpgEnabled, onCheckedChange = { newPlaylistEpgEnabled = it })
                         }
-
                         Button(
                             onClick = {
                                 if (newUrl.isNotBlank()) {
@@ -2104,11 +1919,7 @@ private fun SettingsScreen(
                         }
 
                         if (savedPlaylists.isNotEmpty()) {
-                            Text(
-                                text = "Сохранённые плейлисты:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFF94A3B8)
-                            )
+                            Text("Сохранённые плейлисты:", style = MaterialTheme.typography.labelMedium, color = Color(0xFF94A3B8))
                             savedPlaylists.forEach { item ->
                                 val isSelected = item.id == activePlaylistId ||
                                     item.url.equals(activePlaylistUrl.trim(), ignoreCase = true)
@@ -2117,17 +1928,13 @@ private fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(
-                                            if (isSelected) Color(0xFF0284C7).copy(alpha = 0.25f)
-                                            else Color(0xFF0F172A)
-                                        )
-                                        .tvSelectable(
+                                        .background(if (isSelected) Color(0xFF0284C7).copy(alpha = 0.25f) else Color(0xFF0F172A))
+                                        .tvActionItem(
                                             isFocused = rowFocused,
                                             onFocusChange = { rowFocused = it },
                                             onActivate = { onSelectPlaylist(item) },
                                             borderRadiusDp = 8
                                         )
-                                        .clickable { onSelectPlaylist(item) }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2147,10 +1954,7 @@ private fun SettingsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Switch(
-                                        checked = item.epgEnabled,
-                                        onCheckedChange = { checked -> onTogglePlaylistEpg(item, checked) }
-                                    )
+                                    Switch(checked = item.epgEnabled, onCheckedChange = { checked -> onTogglePlaylistEpg(item, checked) })
                                     TextButton(onClick = { onDeletePlaylist(item.id) }) {
                                         Text("Удалить", color = Color(0xFFF87171))
                                     }
@@ -2162,17 +1966,9 @@ private fun SettingsScreen(
             }
 
             item {
-                Surface(
-                    color = Color(0xFF1E293B),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                Surface(color = Color(0xFF1E293B), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Телепрограмма (EPG XMLTV / .gz)", fontWeight = FontWeight.Bold)
-
                         OutlinedTextField(
                             value = epgInput,
                             onValueChange = { epgInput = it },
@@ -2180,7 +1976,6 @@ private fun SettingsScreen(
                             label = { Text("Свой URL EPG (пусто = авто из плейлиста)") },
                             modifier = Modifier.fillMaxWidth()
                         )
-
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = { onSaveEpg(epgInput, true) },
@@ -2194,22 +1989,11 @@ private fun SettingsScreen(
                             ) {
                                 Text("Применить и обновить")
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    epgInput = ""
-                                    onSaveEpg("", true)
-                                }
-                            ) {
+                            OutlinedButton(onClick = { epgInput = ""; onSaveEpg("", true) }) {
                                 Text("Авто")
                             }
                         }
-
-                        Text(
-                            text = epgStatus ?: "EPG: не загружен",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF38BDF8)
-                        )
-
+                        Text(epgStatus ?: "EPG: не загружен", style = MaterialTheme.typography.bodySmall, color = Color(0xFF38BDF8))
                         if (effectiveEpgUrls.isNotEmpty()) {
                             Text(
                                 text = "Активные источники: ${effectiveEpgUrls.joinToString(", ")}",
@@ -2219,33 +2003,20 @@ private fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-
                         if (autoEpgUrls.isNotEmpty()) {
-                            Text(
-                                text = "Найдено в плейлистах: ${autoEpgUrls.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8)
-                            )
+                            Text("Найдено в плейлистах: ${autoEpgUrls.size}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
                         }
                     }
                 }
             }
 
             item {
-                Surface(
-                    color = Color(0xFF1E293B),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                Surface(color = Color(0xFF1E293B), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Обновление с GitHub ($GITHUB_OWNER/$GITHUB_REPO) • код ${OtaUpdater.currentVersionCode(context)}",
                             fontWeight = FontWeight.Bold
                         )
-
                         Button(
                             onClick = onCheckGitHubUpdate,
                             enabled = !otaDownloading,
@@ -2259,14 +2030,9 @@ private fun SettingsScreen(
                         ) {
                             Text("Проверить релиз на GitHub")
                         }
-
                         if (otaDownloading) {
-                            LinearProgressIndicator(
-                                progress = { otaProgress / 100f },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            LinearProgressIndicator(progress = { otaProgress / 100f }, modifier = Modifier.fillMaxWidth())
                         }
-
                         val availableRelease = otaRelease
                         if (availableRelease != null && !otaDownloading) {
                             Button(
@@ -2283,14 +2049,10 @@ private fun SettingsScreen(
                             }
                         } else if (downloadedApkFile != null && downloadedApkFile.exists() && !otaDownloading) {
                             val readyApk = downloadedApkFile!!
-                            OutlinedButton(
-                                onClick = { onInstallDownloadedApk(readyApk) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            OutlinedButton(onClick = { onInstallDownloadedApk(readyApk) }, modifier = Modifier.fillMaxWidth()) {
                                 Text("Установить скачанный APK")
                             }
                         }
-
                         Text(
                             text = otaStatus ?: "Нажмите «Проверить релиз на GitHub»",
                             style = MaterialTheme.typography.bodySmall,
