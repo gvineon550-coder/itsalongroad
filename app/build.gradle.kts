@@ -12,8 +12,10 @@ android {
         applicationId = "com.example.iptvplayer"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+
+        val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+        versionCode = runNum
+        versionName = "1.1.$runNum"
     }
 
     signingConfigs {
